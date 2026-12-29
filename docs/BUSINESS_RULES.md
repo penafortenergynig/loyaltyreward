@@ -1,1 +1,4 @@
+# Business Rules
+
+## Reward calculation
 
