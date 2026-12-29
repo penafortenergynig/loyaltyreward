@@ -1,0 +1,149 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Penafort Loyalty</title>
+<script src="https://unpkg.com/react@18/umd/react.development.js"></script>
+<script src="https://unpkg.com/react-dom@18/umd/react-dom.development.js"></script>
+<script src="https://unpkg.com/@supabase/supabase-js@2"></script>
+<script src="https://cdn.tailwindcss.com"></script>
+<script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+</head>
+<body class="bg-gray-50">
+<div id="root"></div>
+<script type="text/babel">
+const { useState, useEffect } = React;
+
+const SUPABASE_URL = 'https://baaafhyjoytgkxiapizb.supabase.co';
+const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImJhYWFmaHlqb3l0Z2t4aWFwaXpiIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTg1NDY2NzAsImV4cCI6MjExNDEyMjY3MH0.yURkZEib0g2JdBKr8luQob7R2rDc3w0kmNbss_Bb8Zg';
+
+const supabase = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+
+function LoginPage({ onLogin }) {
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [error, setError] = useState('');
+  const [loading, setLoading] = useState(false);
+
+  async function handleSubmit(e) {
+    e.preventDefault();
+    setError(''); setLoading(true);
+    const { data, error: signInError } = await supabase.auth.signInWithPassword({ email, password });
+    if (signInError) { setError(signInError.message); setLoading(false); return; }
+    onLogin(data.user);
+  }
+
+  return (
+    <div className="min-h-screen flex items-center justify-center p-4">
+      <div className="bg-white rounded-lg shadow-lg p-8 w-full max-w-md">
+        <h1 className="text-2xl font-bold text-gray-900 mb-2">Penafort Loyalty</h1>
+        <p className="text-sm text-gray-600 mb-6">Staff sign in</p>
+        <form onSubmit={handleSubmit} className="space-y-4">
+          <div>
+            <label className="block text-sm font-medium text-gray-700 mb-1">Email</label>
+            <input type="email" value={email} onChange={e => setEmail(e.target.value)}
+              className="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500" required />
+          </div>
+          <div>
+            <label className="block text-sm font-medium text-gray-700 mb-1">Password</label>
+            <input type="password" value={password} onChange={e => setPassword(e.target.value)}
+              className="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500" required />
+          </div>
+          {error && (<div className="bg-red-50 border border-red-200 text-red-700 px-3 py-2 rounded-md text-sm">{error}</div>)}
+          <button type="submit" disabled={loading}
+            className="w-full bg-blue-600 text-white py-2 px-4 rounded-md hover:bg-blue-700 disabled:opacity-50 font-medium">
+            {loading ? 'Signing in...' : 'Sign in'}
+          </button>
+        </form>
+      </div>
+    </div>
+  );
+}
+
+function DashboardPage({ user, onLogout }) {
+  const [profile, setProfile] = useState(null);
+  const [assignment, setAssignment] = useState(null);
+  const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    async function load() {
+      const { data: profileData } = await supabase
+        .from('staff_profiles')
+        .select('full_name, employee_id, work_email, status')
+        .eq('id', user.id)
+        .maybeSingle();
+
+      const { data: assignmentData } = await supabase
+        .from('staff_role_assignments')
+        .select('role_id, branch_id')
+        .eq('staff_id', user.id)
+        .is('ended_at', null)
+        .maybeSingle();
+
+      let roleName = null, branchName = null;
+      if (assignmentData) {
+        const { data: roleData } = await supabase.from('roles').select('name').eq('id', assignmentData.role_id).maybeSingle();
+        roleName = roleData?.name;
+        if (assignmentData.branch_id) {
+          const { data: branchData } = await supabase.from('branches').select('name').eq('id', assignmentData.branch_id).maybeSingle();
+          branchName = branchData?.name;
+        }
+      }
+      setProfile(profileData);
+      setAssignment({ roleName, branchName });
+      setLoading(false);
+    }
+    load();
+  }, [user.id]);
+
+  return (
+    <div className="min-h-screen bg-gray-50">
+      <header className="bg-white border-b border-gray-200">
+        <div className="max-w-6xl mx-auto px-4 py-4 flex items-center justify-between">
+          <h1 className="text-xl font-bold text-gray-900">Penafort Loyalty</h1>
+          <button onClick={onLogout} className="text-sm text-gray-600 hover:text-gray-900">Sign out</button>
+        </div>
+      </header>
+      <main className="max-w-6xl mx-auto p-6">
+        {loading ? (
+          <p className="text-gray-500">Loading...</p>
+        ) : (
+          <div className="bg-white rounded-lg shadow p-6">
+            <h2 className="text-2xl font-bold text-gray-900 mb-1">
+              Welcome, {profile?.full_name || user.email}
+            </h2>
+            <p className="text-gray-600 mb-6">
+              {assignment?.roleName}{assignment?.branchName ? ` — ${assignment.branchName}` : ' — Organisation-wide'}
+            </p>
+            <div className="border-t border-gray-200 pt-4 space-y-1">
+              <p className="text-sm text-gray-500">Signed in as <span className="font-mono">{user.email}</span></p>
+              <p className="text-sm text-gray-500">Employee ID: <span className="font-mono">{profile?.employee_id}</span></p>
+            </div>
+          </div>
+        )}
+      </main>
+    </div>
+  );
+}
+
+function App() {
+  const [user, setUser] = useState(null);
+  const [checking, setChecking] = useState(true);
+  useEffect(() => {
+    supabase.auth.getSession().then(({ data: { session } }) => {
+      setUser(session?.user || null); setChecking(false);
+    });
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((_e, session) => setUser(session?.user || null));
+    return () => subscription.unsubscribe();
+  }, []);
+
+  if (checking) return <div className="min-h-screen flex items-center justify-center"><p className="text-gray-500">Loading...</p></div>;
+  if (!user) return <LoginPage onLogin={setUser} />;
+  return <DashboardPage user={user} onLogout={() => { supabase.auth.signOut(); setUser(null); }} />;
+}
+
+ReactDOM.createRoot(document.getElementById('root')).render(<App />);
+</script>
+</body>
+</html>
