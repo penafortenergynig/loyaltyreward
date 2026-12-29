@@ -2,44 +2,17 @@
 -- 0005_redemption_refund_adjustment.sql
 --
 -- The deduct-side financial phase:
---   * Physical-store reward redemption (atomic, single-wallet for now)
+--   * Physical-store reward redemption (inline in record_purchase)
 --   * Purchase refunds with shortfall write-off
 --   * Manual reward adjustments
---   * Financial reversals (undo any non-reversal ledger entry)
+--   * Financial reversals
 --
--- Preserves every rule from 0004/0004a/0004b:
---   * Ledger is source of truth; wallet is projection
---   * No negative balances
---   * Atomic wallet ops via advisory lock + transaction
---   * Original rate used for refunds, never current rate
---   * Shortfall write-off recorded on the refund and ledger
---   * Cross-branch redemption disabled (flag enforced; enabled path
---     not implemented — raises clear error if flag is true)
+-- All mutations atomic. Ledger is source of truth. No negative balances.
+-- Cross-branch redemption remains disabled; function raises if enabled.
 -- =====================================================================
 
 -- =====================================================================
--- 1. Supporting schema changes to reward_transactions
--- =====================================================================
-
--- Allow zero-amount purchase_refund when a write-off accompanies it.
--- rt_amount_sign already allows purchase_refund amount <= 0;
--- rt_amount_nonzero currently rejects amount = 0. Relax for that case.
-alter table public.reward_transactions
-  drop constraint if exists rt_amount_nonzero;
-
-alter table public.reward_transactions
-  add constraint rt_amount_nonzero check (
-    amount <> 0
-    or (transaction_type = 'purchase_refund' and coalesce(written_off_amount, 0) > 0)
-  );
-
--- One reversal per source ledger entry.
-create unique index if not exists rt_one_reversal_per_source
-  on public.reward_transactions (source_transaction_id)
-  where transaction_type = 'reversal';
-
--- =====================================================================
--- 2. Permission for reversals
+-- 1. Permission: reversal.create
 -- =====================================================================
 insert into public.permissions (code, name, category) values
   ('reversal.create', 'Reverse completed financial transactions', 'reversal')
@@ -53,12 +26,37 @@ where r.code in ('superadmin', 'management', 'branch_manager')
 on conflict do nothing;
 
 -- =====================================================================
+-- 2. Ledger schema adjustments
+-- =====================================================================
+
+-- Allow zero-amount purchase_refund when a write-off is recorded.
+alter table public.reward_transactions
+  drop constraint if exists rt_amount_nonzero;
+alter table public.reward_transactions
+  add constraint rt_amount_nonzero check (
+    amount <> 0
+    or (transaction_type = 'purchase_refund' and coalesce(written_off_amount, 0) > 0)
+  );
+
+-- One reversal per source transaction.
+create unique index if not exists rt_one_reversal_per_source
+  on public.reward_transactions (source_transaction_id)
+  where transaction_type = 'reversal';
+
+-- Reversal metadata on purchases.
+alter table public.purchases
+  add column if not exists reversed_at timestamptz;
+alter table public.purchases
+  add column if not exists reversed_by_transaction_id bigint
+    references public.reward_transactions(id);
+
+-- =====================================================================
 -- 3. New tables
 -- =====================================================================
 
--- ---- redemptions -----------------------------------------------------
 create table if not exists public.redemptions (
   id uuid primary key default gen_random_uuid(),
+  purchase_id uuid not null unique references public.purchases(id) on delete restrict,
   customer_id uuid not null references public.customers(id) on delete restrict,
   branch_id uuid not null references public.branches(id) on delete restrict,
   amount numeric(14,2) not null check (amount > 0),
@@ -68,19 +66,17 @@ create table if not exists public.redemptions (
   processed_by uuid references auth.users(id),
   processed_at timestamptz not null default now(),
   notes text,
-  status text not null default 'completed' check (status in ('completed', 'reversed')),
+  status text not null default 'completed'
+    check (status in ('completed', 'reversed')),
   reversed_at timestamptz,
   reversed_by_transaction_id bigint references public.reward_transactions(id),
   created_at timestamptz not null default now(),
   constraint redemption_amount_le_cost check (amount <= purchase_cost)
 );
-
 create index if not exists idx_redemptions_customer
   on public.redemptions (customer_id, processed_at desc);
 create index if not exists idx_redemptions_branch
   on public.redemptions (branch_id, processed_at desc);
-create index if not exists idx_redemptions_tx
-  on public.redemptions (transaction_id);
 
 alter table public.redemptions enable row level security;
 
@@ -93,16 +89,12 @@ create policy redemptions_select_staff on public.redemptions
   using (
     public.is_active_staff()
     and public.has_permission('redemption.view')
-    and (
-      public.is_org_wide()
-      or public.can_access_branch(branch_id)
-    )
+    and (public.is_org_wide() or public.can_access_branch(branch_id))
   );
 
 revoke insert, update, delete on public.redemptions from authenticated, anon;
 grant select on public.redemptions to authenticated;
 
--- ---- purchase_refunds ------------------------------------------------
 create table if not exists public.purchase_refunds (
   id uuid primary key default gen_random_uuid(),
   original_purchase_id uuid not null references public.purchases(id) on delete restrict,
@@ -114,28 +106,24 @@ create table if not exists public.purchase_refunds (
   calculated_reward_reduction numeric(14,2) not null
     check (calculated_reward_reduction >= 0),
   actual_deduction numeric(14,2) not null check (actual_deduction >= 0),
-  written_off_shortfall numeric(14,2) not null
-    check (written_off_shortfall >= 0),
+  written_off_shortfall numeric(14,2) not null check (written_off_shortfall >= 0),
   transaction_id bigint references public.reward_transactions(id),
-  receipt_verification_notes text,
+  receipt_verification_notes text not null,
   processed_by uuid references auth.users(id),
   processed_at timestamptz not null default now(),
   notes text,
-  status text not null default 'completed' check (status in ('completed', 'reversed')),
+  status text not null default 'completed'
+    check (status in ('completed', 'reversed')),
   reversed_at timestamptz,
   reversed_by_transaction_id bigint references public.reward_transactions(id),
   created_at timestamptz not null default now(),
-  constraint refund_deduction_plus_writeoff check
-    (actual_deduction + written_off_shortfall = calculated_reward_reduction)
+  constraint refund_deduction_plus_writeoff
+    check (actual_deduction + written_off_shortfall = calculated_reward_reduction)
 );
-
 create index if not exists idx_refunds_original_purchase
-  on public.purchase_refunds (original_purchase_id)
-  where status = 'completed';
+  on public.purchase_refunds (original_purchase_id) where status = 'completed';
 create index if not exists idx_refunds_customer
   on public.purchase_refunds (customer_id, processed_at desc);
-create index if not exists idx_refunds_tx
-  on public.purchase_refunds (transaction_id);
 
 alter table public.purchase_refunds enable row level security;
 
@@ -148,16 +136,12 @@ create policy refunds_select_staff on public.purchase_refunds
   using (
     public.is_active_staff()
     and public.has_permission('refund.view')
-    and (
-      public.is_org_wide()
-      or public.can_access_branch(branch_id)
-    )
+    and (public.is_org_wide() or public.can_access_branch(branch_id))
   );
 
 revoke insert, update, delete on public.purchase_refunds from authenticated, anon;
 grant select on public.purchase_refunds to authenticated;
 
--- ---- manual_adjustments ----------------------------------------------
 create table if not exists public.manual_adjustments (
   id uuid primary key default gen_random_uuid(),
   customer_id uuid not null references public.customers(id) on delete restrict,
@@ -169,18 +153,16 @@ create table if not exists public.manual_adjustments (
   transaction_id bigint not null references public.reward_transactions(id),
   processed_by uuid references auth.users(id),
   processed_at timestamptz not null default now(),
-  status text not null default 'active' check (status in ('active', 'reversed')),
+  status text not null default 'active'
+    check (status in ('active', 'reversed')),
   reversed_at timestamptz,
   reversed_by_transaction_id bigint references public.reward_transactions(id),
   created_at timestamptz not null default now()
 );
-
 create index if not exists idx_adjustments_customer
   on public.manual_adjustments (customer_id, processed_at desc);
 create index if not exists idx_adjustments_branch
   on public.manual_adjustments (branch_id, processed_at desc);
-create index if not exists idx_adjustments_tx
-  on public.manual_adjustments (transaction_id);
 
 alter table public.manual_adjustments enable row level security;
 
@@ -193,81 +175,100 @@ create policy adjustments_select_staff on public.manual_adjustments
   using (
     public.is_active_staff()
     and public.has_permission('adjustment.view')
-    and (
-      public.is_org_wide()
-      or public.can_access_branch(branch_id)
-    )
+    and (public.is_org_wide() or public.can_access_branch(branch_id))
   );
 
 revoke insert, update, delete on public.manual_adjustments from authenticated, anon;
 grant select on public.manual_adjustments to authenticated;
 
 -- =====================================================================
--- 4. purchases: reversal metadata columns
+-- 4. record_purchase — now handles redemption inline
 -- =====================================================================
-alter table public.purchases
-  add column if not exists reversed_at timestamptz;
-
-alter table public.purchases
-  add column if not exists reversed_by_transaction_id bigint
-    references public.reward_transactions(id);
-
--- =====================================================================
--- 5. redeem_reward — atomic reward redemption at physical store
--- =====================================================================
-create or replace function public.redeem_reward(
+-- Replaces the 0004b version. Guard removed. When
+-- p_rewards_redeemed_amount > 0, the redemption ledger debit and
+-- redemption record are created in the same transaction as the
+-- purchase. The purchase's generated eligible_amount and
+-- reward_amount reflect the redemption, so "no double earning" holds.
+create or replace function public.record_purchase(
   p_customer_id uuid,
   p_branch_id uuid,
-  p_purchase_reference text,
-  p_purchase_cost numeric,
-  p_redemption_amount numeric,
-  p_notes text default null
-) returns uuid
+  p_receipt_reference text,
+  p_actual_purchase_at timestamptz,
+  p_gross_amount numeric,
+  p_rewards_redeemed_amount numeric,
+  p_authorisation_id uuid default null
+) returns table (
+  purchase_id uuid,
+  reward_amount numeric,
+  ledger_transaction_id bigint
+)
 language plpgsql
 security definer
 set search_path = public
 as $$
 declare
   v_customer record;
-  v_branch record;
+  v_branch_status text;
+  v_rate numeric;
+  v_reward numeric;
+  v_purchase_id uuid;
+  v_credit_ledger_id bigint;
+  v_redemption_ledger_id bigint;
+  v_redemption_id uuid;
+  v_last_ledger_id bigint;
+  v_auth record;
   v_wallet_before numeric(14,2);
   v_wallet_after numeric(14,2);
-  v_ledger_id bigint;
-  v_redemption_id uuid;
+  v_staff_id uuid;
   v_cross_branch_enabled boolean;
 begin
-  if not public.has_permission('redemption.process') then
-    raise exception 'Permission denied: redemption.process required';
+  -- ── Permission checks ─────────────────────────────────────────────
+  if not public.has_permission('purchase.record') then
+    raise exception 'Permission denied: purchase.record required';
   end if;
   if not public.is_active_staff() then
     raise exception 'Permission denied: staff account not active';
   end if;
   if not public.can_access_branch(p_branch_id) then
-    raise exception 'Permission denied: cannot process redemption for branch %', p_branch_id;
+    raise exception 'Permission denied: cannot record purchase for branch %', p_branch_id;
   end if;
 
-  if p_purchase_reference is null or length(trim(p_purchase_reference)) = 0 then
-    raise exception 'Purchase reference is required';
+  -- ── Input validation ──────────────────────────────────────────────
+  if p_receipt_reference is null or length(trim(p_receipt_reference)) = 0 then
+    raise exception 'Receipt reference is required';
   end if;
-  if p_purchase_cost is null or p_purchase_cost <= 0 then
-    raise exception 'Purchase cost must be greater than zero';
+  if p_gross_amount is null or p_gross_amount <= 0 then
+    raise exception 'Gross amount must be greater than zero';
   end if;
-  if p_redemption_amount is null or p_redemption_amount <= 0 then
-    raise exception 'Redemption amount must be greater than zero';
+  if p_rewards_redeemed_amount is null or p_rewards_redeemed_amount < 0 then
+    raise exception 'Rewards redeemed amount must be >= 0';
   end if;
-  if p_redemption_amount > p_purchase_cost then
-    raise exception 'Redemption amount (%) cannot exceed purchase cost (%)',
-      p_redemption_amount, p_purchase_cost;
-  end if;
-
-  select cross_branch_redemption_enabled into v_cross_branch_enabled
-    from public.organisation_settings where id = 1;
-
-  if v_cross_branch_enabled then
-    raise exception 'Cross-branch redemption is enabled but not yet implemented. '
-      'Disable cross_branch_redemption_enabled before processing redemptions.';
+  if p_rewards_redeemed_amount > p_gross_amount then
+    raise exception 'Rewards redeemed cannot exceed gross amount';
   end if;
 
+  -- ── Cross-branch redemption disabled ──────────────────────────────
+  if p_rewards_redeemed_amount > 0 then
+    select cross_branch_redemption_enabled into v_cross_branch_enabled
+      from public.organisation_settings where id = 1;
+    if v_cross_branch_enabled then
+      raise exception 'Cross-branch redemption is enabled but not yet implemented. '
+        'Disable cross_branch_redemption_enabled before processing redemptions.';
+    end if;
+  end if;
+
+  -- ── 72-hour deadline ──────────────────────────────────────────────
+  if p_actual_purchase_at is null then
+    raise exception 'Actual purchase timestamp is required';
+  end if;
+  if p_actual_purchase_at > now() + interval '5 minutes' then
+    raise exception 'Purchase timestamp is in the future';
+  end if;
+  if now() - p_actual_purchase_at > interval '72 hours' then
+    raise exception 'Receipt submission deadline exceeded. Receipts must be submitted within 72 hours of purchase.';
+  end if;
+
+  -- ── Lookups ───────────────────────────────────────────────────────
   select * into v_customer from public.customers where id = p_customer_id;
   if not found then
     raise exception 'Customer not found';
@@ -276,14 +277,62 @@ begin
     raise exception 'Customer is not active';
   end if;
 
-  select * into v_branch from public.branches where id = p_branch_id;
-  if not found then
+  select status into v_branch_status from public.branches where id = p_branch_id;
+  if v_branch_status is null then
     raise exception 'Branch not found';
   end if;
-  if v_branch.status <> 'active' then
-    raise exception 'Cannot process redemption for inactive branch';
+  if v_branch_status <> 'active' then
+    raise exception 'Cannot record purchase for inactive branch';
   end if;
 
+  -- ── Cross-branch gate ─────────────────────────────────────────────
+  if v_customer.home_branch_id = p_branch_id then
+    if p_authorisation_id is not null then
+      raise exception 'Same-branch purchase must not supply an authorisation_id';
+    end if;
+  else
+    if p_authorisation_id is null then
+      raise exception 'Cross-branch purchase requires an approved authorisation.';
+    end if;
+
+    select * into v_auth
+      from public.purchase_authorisations
+      where id = p_authorisation_id
+      for update;
+
+    if not found then
+      raise exception 'Authorisation not found';
+    end if;
+    if v_auth.status <> 'approved' then
+      raise exception 'Authorisation is not approved (status: %)', v_auth.status;
+    end if;
+    if v_auth.customer_id <> p_customer_id then
+      raise exception 'Authorisation is for a different customer';
+    end if;
+    if v_auth.purchasing_branch_id <> p_branch_id then
+      raise exception 'Authorisation is for a different purchasing branch';
+    end if;
+    if v_auth.home_branch_id <> v_customer.home_branch_id then
+      raise exception 'Authorisation is stale: customer home branch changed since authorisation was granted';
+    end if;
+    if v_auth.receipt_reference <> p_receipt_reference then
+      raise exception 'Authorisation is for a different receipt reference';
+    end if;
+    if v_auth.gross_amount <> p_gross_amount then
+      raise exception 'Authorisation is for a different gross amount';
+    end if;
+    if v_auth.rewards_redeemed_amount <> p_rewards_redeemed_amount then
+      raise exception 'Authorisation is for a different rewards redeemed amount';
+    end if;
+    if v_auth.actual_purchase_at <> p_actual_purchase_at then
+      raise exception 'Authorisation is for a different purchase timestamp';
+    end if;
+    if exists (select 1 from public.purchases where authorisation_id = p_authorisation_id) then
+      raise exception 'Authorisation has already been used to record a purchase';
+    end if;
+  end if;
+
+  -- ── Wallet lock ───────────────────────────────────────────────────
   perform public.lock_wallet(p_customer_id, p_branch_id);
 
   select balance into v_wallet_before
@@ -291,68 +340,135 @@ begin
     where customer_id = p_customer_id and branch_id = p_branch_id;
   v_wallet_before := coalesce(v_wallet_before, 0);
 
-  if v_wallet_before < p_redemption_amount then
-    raise exception 'Insufficient wallet balance at this branch. Available: %, requested: %',
-      v_wallet_before, p_redemption_amount;
+  -- ── Verify sufficient balance for redemption ──────────────────────
+  if p_rewards_redeemed_amount > 0 then
+    if v_wallet_before < p_rewards_redeemed_amount then
+      raise exception 'Insufficient wallet balance for redemption. Available: %, requested: %',
+        v_wallet_before, p_rewards_redeemed_amount;
+    end if;
   end if;
 
-  insert into public.reward_transactions (
-    customer_id, branch_id, transaction_type, amount,
-    actor_user_id, actor_staff_id,
-    reason, metadata
+  -- ── Insert purchase (eligible & reward are generated) ─────────────
+  v_rate := public.get_active_reward_rate(p_branch_id, p_actual_purchase_at);
+
+  insert into public.purchases (
+    customer_id, branch_id, receipt_reference, actual_purchase_at,
+    gross_amount, rewards_redeemed_amount, reward_rate_percent,
+    recorded_by, authorisation_id, status
   ) values (
-    p_customer_id, p_branch_id, 'purchase_redemption', -p_redemption_amount,
-    auth.uid(),
-    (select id from public.staff_profiles where id = auth.uid()),
-    'Reward redemption at physical store',
-    jsonb_build_object(
-      'purchase_reference', p_purchase_reference,
-      'purchase_cost', p_purchase_cost
+    p_customer_id, p_branch_id, p_receipt_reference, p_actual_purchase_at,
+    p_gross_amount, p_rewards_redeemed_amount, v_rate,
+    auth.uid(), p_authorisation_id, 'active'
+  )
+  returning id, reward_amount into v_purchase_id, v_reward;
+
+  select id into v_staff_id from public.staff_profiles where id = auth.uid();
+
+  -- ── Redemption ledger + record (only when redeemed > 0) ───────────
+  if p_rewards_redeemed_amount > 0 then
+    insert into public.reward_transactions (
+      customer_id, branch_id, transaction_type, amount,
+      source_purchase_id, actor_user_id, actor_staff_id,
+      reason, metadata
+    ) values (
+      p_customer_id, p_branch_id, 'purchase_redemption', -p_rewards_redeemed_amount,
+      v_purchase_id, auth.uid(), v_staff_id,
+      'Reward redemption at point of sale',
+      jsonb_build_object(
+        'purchase_id', v_purchase_id,
+        'receipt_reference', p_receipt_reference,
+        'gross_amount', p_gross_amount
+      )
     )
-  )
-  returning id into v_ledger_id;
+    returning id into v_redemption_ledger_id;
 
-  insert into public.redemptions (
-    customer_id, branch_id, amount, purchase_reference, purchase_cost,
-    transaction_id, processed_by, notes
-  ) values (
-    p_customer_id, p_branch_id, p_redemption_amount, p_purchase_reference, p_purchase_cost,
-    v_ledger_id, auth.uid(), p_notes
-  )
-  returning id into v_redemption_id;
+    insert into public.redemptions (
+      purchase_id, customer_id, branch_id, amount,
+      purchase_reference, purchase_cost,
+      transaction_id, processed_by
+    ) values (
+      v_purchase_id, p_customer_id, p_branch_id, p_rewards_redeemed_amount,
+      p_receipt_reference, p_gross_amount,
+      v_redemption_ledger_id, auth.uid()
+    )
+    returning id into v_redemption_id;
 
-  v_wallet_after := v_wallet_before - p_redemption_amount;
-  update public.branch_wallet_balances
-    set balance = v_wallet_after,
-        last_transaction_id = v_ledger_id,
-        updated_at = now()
-    where customer_id = p_customer_id and branch_id = p_branch_id;
+    v_last_ledger_id := v_redemption_ledger_id;
+  end if;
 
+  -- ── Purchase reward credit (only when reward > 0) ─────────────────
+  if v_reward > 0 then
+    insert into public.reward_transactions (
+      customer_id, branch_id, transaction_type, amount,
+      source_purchase_id, actor_user_id, actor_staff_id,
+      reason, metadata
+    ) values (
+      p_customer_id, p_branch_id, 'purchase_credit', v_reward,
+      v_purchase_id, auth.uid(), v_staff_id,
+      'Purchase reward credit',
+      jsonb_build_object(
+        'receipt_reference', p_receipt_reference,
+        'gross_amount', p_gross_amount,
+        'rewards_redeemed_amount', p_rewards_redeemed_amount,
+        'reward_rate_percent', v_rate
+      )
+    )
+    returning id into v_credit_ledger_id;
+
+    v_last_ledger_id := v_credit_ledger_id;
+  end if;
+
+  -- ── Update wallet projection ──────────────────────────────────────
+  v_wallet_after := v_wallet_before - p_rewards_redeemed_amount + v_reward;
+
+  if v_last_ledger_id is not null then
+    insert into public.branch_wallet_balances (
+      customer_id, branch_id, balance, last_transaction_id
+    ) values (p_customer_id, p_branch_id, v_wallet_after, v_last_ledger_id)
+    on conflict (customer_id, branch_id) do update
+      set balance = excluded.balance,
+          last_transaction_id = excluded.last_transaction_id,
+          updated_at = now();
+  end if;
+
+  -- ── Audit ─────────────────────────────────────────────────────────
   perform public.write_audit_log(
-    'redeem_reward', 'redemption', v_redemption_id, p_branch_id,
+    'record_purchase', 'purchase', v_purchase_id, p_branch_id,
     null,
     jsonb_build_object(
       'customer_id', p_customer_id,
-      'amount', p_redemption_amount,
-      'purchase_reference', p_purchase_reference,
-      'purchase_cost', p_purchase_cost,
+      'receipt_reference', p_receipt_reference,
+      'gross_amount', p_gross_amount,
+      'rewards_redeemed_amount', p_rewards_redeemed_amount,
+      'eligible_amount', p_gross_amount - p_rewards_redeemed_amount,
+      'reward_rate_percent', v_rate,
+      'reward_amount', v_reward,
       'wallet_before', v_wallet_before,
-      'wallet_after', v_wallet_after
+      'wallet_after', v_wallet_after,
+      'redemption_id', v_redemption_id,
+      'authorisation_id', p_authorisation_id
     ),
-    jsonb_build_object('ledger_transaction_id', v_ledger_id),
-    coalesce(p_notes, 'Reward redemption processed')
+    jsonb_build_object(
+      'redemption_ledger_id', v_redemption_ledger_id,
+      'credit_ledger_id', v_credit_ledger_id
+    ),
+    'Purchase recorded'
   );
 
-  return v_redemption_id;
+  return query select v_purchase_id, v_reward, v_credit_ledger_id;
+
+exception
+  when unique_violation then
+    raise exception 'Duplicate receipt: this receipt reference has already been recorded for this branch';
 end;
 $$;
 
 grant execute on function
-  public.redeem_reward(uuid, uuid, text, numeric, numeric, text)
+  public.record_purchase(uuid, uuid, text, timestamptz, numeric, numeric, uuid)
   to authenticated;
 
 -- =====================================================================
--- 6. process_purchase_refund — atomic refund with shortfall write-off
+-- 5. process_purchase_refund
 -- =====================================================================
 create or replace function public.process_purchase_refund(
   p_purchase_id uuid,
@@ -384,7 +500,6 @@ begin
   if not public.is_active_staff() then
     raise exception 'Permission denied: staff account not active';
   end if;
-
   if p_returned_value is null or p_returned_value <= 0 then
     raise exception 'Returned value must be greater than zero';
   end if;
@@ -392,8 +507,6 @@ begin
     raise exception 'Receipt verification notes are required';
   end if;
 
-  -- Lock the purchase row — prevents concurrent refunds racing past
-  -- the cumulative cap.
   select * into v_purchase from public.purchases
     where id = p_purchase_id for update;
   if not found then
@@ -402,7 +515,6 @@ begin
   if v_purchase.status <> 'active' then
     raise exception 'Cannot refund a purchase that is not active (status: %)', v_purchase.status;
   end if;
-
   if not public.is_org_wide() and not public.can_access_branch(v_purchase.branch_id) then
     raise exception 'Permission denied: cannot process refunds for branch %', v_purchase.branch_id;
   end if;
@@ -417,7 +529,7 @@ begin
       v_cumulative_after, v_purchase.gross_amount;
   end if;
 
-  -- Use the ORIGINAL purchase reward rate, never the current branch rate.
+  -- Original purchase reward rate, never current.
   v_rate := v_purchase.reward_rate_percent;
   v_reduction := round(p_returned_value * v_rate / 100, 2);
 
@@ -458,8 +570,7 @@ begin
     v_purchase.customer_id, v_purchase.branch_id,
     'purchase_refund', -v_actual_deduction,
     case when v_written_off > 0 then v_written_off else null end,
-    p_purchase_id,
-    auth.uid(),
+    p_purchase_id, auth.uid(),
     (select id from public.staff_profiles where id = auth.uid()),
     'Purchase refund reward deduction',
     jsonb_build_object(
@@ -475,15 +586,13 @@ begin
     set transaction_id = v_ledger_id
     where id = v_refund_id;
 
+  v_wallet_after := v_wallet_before - v_actual_deduction;
   if v_actual_deduction > 0 then
-    v_wallet_after := v_wallet_before - v_actual_deduction;
     update public.branch_wallet_balances
       set balance = v_wallet_after,
           last_transaction_id = v_ledger_id,
           updated_at = now()
       where customer_id = v_purchase.customer_id and branch_id = v_purchase.branch_id;
-  else
-    v_wallet_after := v_wallet_before;
   end if;
 
   perform public.write_audit_log(
@@ -514,7 +623,7 @@ grant execute on function
   to authenticated;
 
 -- =====================================================================
--- 7. adjust_reward — manual adjustment
+-- 6. adjust_reward
 -- =====================================================================
 create or replace function public.adjust_reward(
   p_customer_id uuid,
@@ -544,7 +653,6 @@ begin
   if not public.is_active_staff() then
     raise exception 'Permission denied: staff account not active';
   end if;
-
   if p_direction not in ('credit', 'debit') then
     raise exception 'Direction must be credit or debit';
   end if;
@@ -554,26 +662,17 @@ begin
   if p_reason is null or length(trim(p_reason)) = 0 then
     raise exception 'Reason is required for manual adjustments';
   end if;
-
   if not public.can_access_branch(p_branch_id) then
     raise exception 'Permission denied: cannot adjust rewards for branch %', p_branch_id;
   end if;
 
   select * into v_customer from public.customers where id = p_customer_id;
-  if not found then
-    raise exception 'Customer not found';
-  end if;
-  if v_customer.status <> 'active' then
-    raise exception 'Customer is not active';
-  end if;
+  if not found then raise exception 'Customer not found'; end if;
+  if v_customer.status <> 'active' then raise exception 'Customer is not active'; end if;
 
   select * into v_branch from public.branches where id = p_branch_id;
-  if not found then
-    raise exception 'Branch not found';
-  end if;
-  if v_branch.status <> 'active' then
-    raise exception 'Cannot adjust rewards for inactive branch';
-  end if;
+  if not found then raise exception 'Branch not found'; end if;
+  if v_branch.status <> 'active' then raise exception 'Cannot adjust rewards for inactive branch'; end if;
 
   perform public.lock_wallet(p_customer_id, p_branch_id);
 
@@ -604,10 +703,7 @@ begin
     auth.uid(),
     (select id from public.staff_profiles where id = auth.uid()),
     p_reason,
-    jsonb_build_object(
-      'supporting_reference', p_supporting_reference,
-      'direction', p_direction
-    )
+    jsonb_build_object('supporting_reference', p_supporting_reference, 'direction', p_direction)
   )
   returning id into v_ledger_id;
 
@@ -620,9 +716,8 @@ begin
   )
   returning id into v_adjustment_id;
 
-  insert into public.branch_wallet_balances (
-    customer_id, branch_id, balance, last_transaction_id
-  ) values (p_customer_id, p_branch_id, v_wallet_after, v_ledger_id)
+  insert into public.branch_wallet_balances (customer_id, branch_id, balance, last_transaction_id)
+  values (p_customer_id, p_branch_id, v_wallet_after, v_ledger_id)
   on conflict (customer_id, branch_id) do update
     set balance = excluded.balance,
         last_transaction_id = excluded.last_transaction_id,
@@ -651,7 +746,7 @@ grant execute on function
   to authenticated;
 
 -- =====================================================================
--- 8. reverse_transaction — undo a completed financial transaction
+-- 7. reverse_transaction
 -- =====================================================================
 create or replace function public.reverse_transaction(
   p_transaction_id bigint,
@@ -667,8 +762,6 @@ declare
   v_reversal_amount numeric(14,2);
   v_wallet_before numeric(14,2);
   v_wallet_after numeric(14,2);
-  v_customer_id uuid;
-  v_branch_id uuid;
 begin
   if not public.has_permission('reversal.create') then
     raise exception 'Permission denied: reversal.create required';
@@ -685,51 +778,41 @@ begin
   if not found then
     raise exception 'Transaction % not found', p_transaction_id;
   end if;
-
   if v_orig.transaction_type = 'reversal' then
     raise exception 'Cannot reverse a reversal. Create a new compensating entry if needed.';
   end if;
-
   if v_orig.amount = 0 then
     raise exception 'Cannot reverse a zero-amount transaction (only a written-off refund).';
   end if;
-
   if exists (
     select 1 from public.reward_transactions
-    where source_transaction_id = p_transaction_id
-      and transaction_type = 'reversal'
+    where source_transaction_id = p_transaction_id and transaction_type = 'reversal'
   ) then
     raise exception 'Transaction % has already been reversed', p_transaction_id;
   end if;
-
   if not public.is_org_wide() and not public.can_access_branch(v_orig.branch_id) then
     raise exception 'Permission denied: cannot reverse transactions in branch %', v_orig.branch_id;
   end if;
 
   v_reversal_amount := -v_orig.amount;
-  v_customer_id := v_orig.customer_id;
-  v_branch_id := v_orig.branch_id;
 
-  perform public.lock_wallet(v_customer_id, v_branch_id);
+  perform public.lock_wallet(v_orig.customer_id, v_orig.branch_id);
 
   select balance into v_wallet_before
     from public.branch_wallet_balances
-    where customer_id = v_customer_id and branch_id = v_branch_id;
+    where customer_id = v_orig.customer_id and branch_id = v_orig.branch_id;
   v_wallet_before := coalesce(v_wallet_before, 0);
 
-  if v_reversal_amount < 0 then
-    if v_wallet_before < abs(v_reversal_amount) then
-      raise exception 'Insufficient wallet balance to reverse. Available: %, required: %. Consider processing a refund instead.',
-        v_wallet_before, abs(v_reversal_amount);
-    end if;
+  if v_reversal_amount < 0 and v_wallet_before < abs(v_reversal_amount) then
+    raise exception 'Insufficient wallet balance to reverse. Available: %, required: %.',
+      v_wallet_before, abs(v_reversal_amount);
   end if;
 
   insert into public.reward_transactions (
     customer_id, branch_id, transaction_type, amount,
-    source_transaction_id, actor_user_id, actor_staff_id,
-    reason, metadata
+    source_transaction_id, actor_user_id, actor_staff_id, reason, metadata
   ) values (
-    v_customer_id, v_branch_id, 'reversal', v_reversal_amount,
+    v_orig.customer_id, v_orig.branch_id, 'reversal', v_reversal_amount,
     p_transaction_id, auth.uid(),
     (select id from public.staff_profiles where id = auth.uid()),
     p_reason,
@@ -743,58 +826,45 @@ begin
 
   v_wallet_after := v_wallet_before + v_reversal_amount;
 
-  insert into public.branch_wallet_balances (
-    customer_id, branch_id, balance, last_transaction_id
-  ) values (v_customer_id, v_branch_id, v_wallet_after, v_reversal_id)
+  insert into public.branch_wallet_balances (customer_id, branch_id, balance, last_transaction_id)
+  values (v_orig.customer_id, v_orig.branch_id, v_wallet_after, v_reversal_id)
   on conflict (customer_id, branch_id) do update
     set balance = excluded.balance,
         last_transaction_id = excluded.last_transaction_id,
         updated_at = now();
 
+  -- Update source record status
   if v_orig.transaction_type = 'purchase_credit' and v_orig.source_purchase_id is not null then
     update public.purchases
-       set status = 'reversed',
-           reversed_at = now(),
+       set status = 'reversed', reversed_at = now(),
            reversed_by_transaction_id = v_reversal_id
      where id = v_orig.source_purchase_id;
-
   elsif v_orig.transaction_type = 'purchase_redemption' then
     update public.redemptions
-       set status = 'reversed',
-           reversed_at = now(),
+       set status = 'reversed', reversed_at = now(),
            reversed_by_transaction_id = v_reversal_id
      where transaction_id = p_transaction_id;
-
   elsif v_orig.transaction_type = 'purchase_refund' then
     update public.purchase_refunds
-       set status = 'reversed',
-           reversed_at = now(),
+       set status = 'reversed', reversed_at = now(),
            reversed_by_transaction_id = v_reversal_id
      where transaction_id = p_transaction_id;
-
   elsif v_orig.transaction_type in ('manual_adjustment_credit', 'manual_adjustment_debit') then
     update public.manual_adjustments
-       set status = 'reversed',
-           reversed_at = now(),
+       set status = 'reversed', reversed_at = now(),
            reversed_by_transaction_id = v_reversal_id
      where transaction_id = p_transaction_id;
   end if;
 
   perform public.write_audit_log(
-    'reverse_transaction', 'reward_transaction', null, v_branch_id,
-    jsonb_build_object(
-      'transaction_id', p_transaction_id,
-      'amount', v_orig.amount,
-      'type', v_orig.transaction_type::text
-    ),
-    jsonb_build_object(
-      'reversal_id', v_reversal_id,
-      'reversal_amount', v_reversal_amount
-    ),
-    jsonb_build_object(
-      'wallet_before', v_wallet_before,
-      'wallet_after', v_wallet_after
-    ),
+    'reverse_transaction', 'reward_transaction', null, v_orig.branch_id,
+    jsonb_build_object('transaction_id', p_transaction_id,
+                       'amount', v_orig.amount,
+                       'type', v_orig.transaction_type::text),
+    jsonb_build_object('reversal_id', v_reversal_id,
+                       'reversal_amount', v_reversal_amount),
+    jsonb_build_object('wallet_before', v_wallet_before,
+                       'wallet_after', v_wallet_after),
     p_reason
   );
 
