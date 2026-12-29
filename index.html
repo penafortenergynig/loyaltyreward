@@ -13,13 +13,17 @@
 <body class="bg-gray-50">
 <div id="root"></div>
 <script type="text/babel">
-const { useState, useEffect } = React;
+const { useState, useEffect, useCallback } = React;
 
 const SUPABASE_URL = 'https://baaafhyjoytgkxiapizb.supabase.co';
 const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImJhYWFmaHlqb3l0Z2t4aWFwaXpiIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTg1NDY2NzAsImV4cCI6MjExNDEyMjY3MH0.yURkZEib0g2JdBKr8luQob7R2rDc3w0kmNbss_Bb8Zg';
 
 const supabase = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
 
+function fmt(n) { return Number(n || 0).toLocaleString('en-NG', { minimumFractionDigits: 2, maximumFractionDigits: 2 }); }
+function fmtDate(v) { return v ? new Date(v).toLocaleString('en-NG') : '—'; }
+
+/* ---------------- LOGIN ---------------- */
 function LoginPage({ onLogin }) {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -29,8 +33,8 @@ function LoginPage({ onLogin }) {
   async function handleSubmit(e) {
     e.preventDefault();
     setError(''); setLoading(true);
-    const { data, error: signInError } = await supabase.auth.signInWithPassword({ email, password });
-    if (signInError) { setError(signInError.message); setLoading(false); return; }
+    const { data, error: err } = await supabase.auth.signInWithPassword({ email, password });
+    if (err) { setError(err.message); setLoading(false); return; }
     onLogin(data.user);
   }
 
@@ -50,7 +54,7 @@ function LoginPage({ onLogin }) {
             <input type="password" value={password} onChange={e => setPassword(e.target.value)}
               className="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500" required />
           </div>
-          {error && (<div className="bg-red-50 border border-red-200 text-red-700 px-3 py-2 rounded-md text-sm">{error}</div>)}
+          {error && <div className="bg-red-50 border border-red-200 text-red-700 px-3 py-2 rounded-md text-sm">{error}</div>}
           <button type="submit" disabled={loading}
             className="w-full bg-blue-600 text-white py-2 px-4 rounded-md hover:bg-blue-700 disabled:opacity-50 font-medium">
             {loading ? 'Signing in...' : 'Sign in'}
@@ -61,93 +65,703 @@ function LoginPage({ onLogin }) {
   );
 }
 
-function DashboardPage({ user, onLogout }) {
+/* ---------------- OVERVIEW ---------------- */
+function OverviewTab() {
+  const [stats, setStats] = useState(null);
+  const [recon, setRecon] = useState(null);
+
+  async function load() {
+    const [{ count: branches }, { count: customers }, { count: purchases }, { data: wallets }] = await Promise.all([
+      supabase.from('branches').select('*', { count: 'exact', head: true }),
+      supabase.from('customers').select('*', { count: 'exact', head: true }),
+      supabase.from('purchases').select('*', { count: 'exact', head: true }),
+      supabase.from('branch_wallet_balances').select('balance')
+    ]);
+    const liability = (wallets || []).reduce((s, w) => s + Number(w.balance || 0), 0);
+    setStats({ branches: branches || 0, customers: customers || 0, purchases: purchases || 0, liability });
+  }
+
+  async function checkRecon() {
+    const { data, error } = await supabase.rpc('reconcile_wallet_balances');
+    if (error) { setRecon({ error: error.message }); return; }
+    setRecon({ count: data?.length || 0, rows: data || [] });
+  }
+
+  useEffect(() => { load(); }, []);
+
+  return (
+    <div className="space-y-6">
+      <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+        {[
+          ['Branches', stats?.branches ?? '—'],
+          ['Customers', stats?.customers ?? '—'],
+          ['Purchases', stats?.purchases ?? '—'],
+          ['Wallet Liability', stats ? '₦' + fmt(stats.liability) : '—']
+        ].map(([k, v]) => (
+          <div key={k} className="bg-white rounded-lg shadow p-5">
+            <p className="text-xs uppercase tracking-wide text-gray-500">{k}</p>
+            <p className="text-2xl font-bold text-gray-900 mt-1">{v}</p>
+          </div>
+        ))}
+      </div>
+
+      <div className="bg-white rounded-lg shadow p-5">
+        <div className="flex items-center justify-between mb-3">
+          <div>
+            <h3 className="font-semibold text-gray-900">Ledger Reconciliation</h3>
+            <p className="text-xs text-gray-500">Checks wallet projections against reward_transactions</p>
+          </div>
+          <button onClick={checkRecon} className="bg-gray-900 text-white px-4 py-2 rounded-md text-sm">Run check</button>
+        </div>
+        {recon && (
+          recon.error ? (
+            <p className="text-red-600 text-sm">{recon.error}</p>
+          ) : recon.count === 0 ? (
+            <p className="text-green-700 text-sm font-medium">Healthy — zero discrepancies.</p>
+          ) : (
+            <div className="text-red-700 text-sm">
+              <p className="font-medium mb-2">{recon.count} discrepancy row(s):</p>
+              <pre className="bg-red-50 p-3 rounded overflow-auto text-xs">{JSON.stringify(recon.rows, null, 2)}</pre>
+            </div>
+          )
+        )}
+      </div>
+    </div>
+  );
+}
+
+/* ---------------- BRANCHES ---------------- */
+function BranchesTab() {
+  const [branches, setBranches] = useState([]);
+  const [rates, setRates] = useState([]);
+  const [form, setForm] = useState({ code: '', name: '', address: '', phone: '', email: '' });
+  const [rateForm, setRateForm] = useState({ branch_id: '', rate_percent: '2', reason: '' });
+  const [msg, setMsg] = useState(null);
+
+  async function load() {
+    const [{ data: b }, { data: r }] = await Promise.all([
+      supabase.from('branches').select('*').order('created_at', { ascending: false }),
+      supabase.from('branch_reward_settings').select('*').order('effective_from', { ascending: false })
+    ]);
+    setBranches(b || []);
+    setRates(r || []);
+  }
+  useEffect(() => { load(); }, []);
+
+  async function createBranch(e) {
+    e.preventDefault(); setMsg(null);
+    const { error } = await supabase.from('branches').insert({
+      code: form.code.trim().toUpperCase(),
+      name: form.name.trim(),
+      address: form.address.trim(),
+      phone: form.phone.trim() || null,
+      email: form.email.trim() || null,
+      status: 'active'
+    });
+    if (error) return setMsg({ type: 'err', text: error.message });
+    setForm({ code: '', name: '', address: '', phone: '', email: '' });
+    setMsg({ type: 'ok', text: 'Branch created.' });
+    load();
+  }
+
+  async function setRate(e) {
+    e.preventDefault(); setMsg(null);
+    const { error } = await supabase.rpc('set_branch_reward_rate', {
+      p_branch_id: rateForm.branch_id,
+      p_rate_percent: Number(rateForm.rate_percent),
+      p_effective_from: new Date().toISOString(),
+      p_reason: rateForm.reason.trim()
+    });
+    if (error) return setMsg({ type: 'err', text: error.message });
+    setRateForm({ branch_id: '', rate_percent: '2', reason: '' });
+    setMsg({ type: 'ok', text: 'Reward rate updated.' });
+    load();
+  }
+
+  const currentRate = (branchId) => {
+    const r = rates.find(x => x.branch_id === branchId && !x.effective_to);
+    return r ? r.rate_percent : null;
+  };
+
+  return (
+    <div className="space-y-6">
+      {msg && <div className={`px-4 py-3 rounded-md text-sm ${msg.type === 'ok' ? 'bg-green-50 text-green-800 border border-green-200' : 'bg-red-50 text-red-700 border border-red-200'}`}>{msg.text}</div>}
+
+      <div className="grid md:grid-cols-2 gap-6">
+        <div className="bg-white rounded-lg shadow p-5">
+          <h3 className="font-semibold text-gray-900 mb-3">Create Branch</h3>
+          <form onSubmit={createBranch} className="space-y-3">
+            <div className="grid grid-cols-2 gap-3">
+              <input placeholder="Code (e.g. IBA)" value={form.code} onChange={e => setForm({ ...form, code: e.target.value })} required className="px-3 py-2 border rounded-md text-sm" />
+              <input placeholder="Name (e.g. Penafort Iba)" value={form.name} onChange={e => setForm({ ...form, name: e.target.value })} required className="px-3 py-2 border rounded-md text-sm" />
+            </div>
+            <input placeholder="Address" value={form.address} onChange={e => setForm({ ...form, address: e.target.value })} required className="w-full px-3 py-2 border rounded-md text-sm" />
+            <div className="grid grid-cols-2 gap-3">
+              <input placeholder="Phone (optional)" value={form.phone} onChange={e => setForm({ ...form, phone: e.target.value })} className="px-3 py-2 border rounded-md text-sm" />
+              <input placeholder="Email (optional)" value={form.email} onChange={e => setForm({ ...form, email: e.target.value })} className="px-3 py-2 border rounded-md text-sm" />
+            </div>
+            <button className="bg-blue-600 text-white px-4 py-2 rounded-md text-sm font-medium">Create branch</button>
+          </form>
+        </div>
+
+        <div className="bg-white rounded-lg shadow p-5">
+          <h3 className="font-semibold text-gray-900 mb-3">Set Branch Reward Rate</h3>
+          <form onSubmit={setRate} className="space-y-3">
+            <select value={rateForm.branch_id} onChange={e => setRateForm({ ...rateForm, branch_id: e.target.value })} required className="w-full px-3 py-2 border rounded-md text-sm">
+              <option value="">Select branch...</option>
+              {branches.map(b => <option key={b.id} value={b.id}>{b.code} — {b.name}</option>)}
+            </select>
+            <div className="grid grid-cols-2 gap-3">
+              <input type="number" step="0.01" min="0" max="100" placeholder="Rate %" value={rateForm.rate_percent} onChange={e => setRateForm({ ...rateForm, rate_percent: e.target.value })} required className="px-3 py-2 border rounded-md text-sm" />
+              <input placeholder="Reason" value={rateForm.reason} onChange={e => setRateForm({ ...rateForm, reason: e.target.value })} required className="px-3 py-2 border rounded-md text-sm" />
+            </div>
+            <button className="bg-blue-600 text-white px-4 py-2 rounded-md text-sm font-medium">Save rate</button>
+          </form>
+        </div>
+      </div>
+
+      <div className="bg-white rounded-lg shadow overflow-hidden">
+        <table className="w-full text-sm">
+          <thead className="bg-gray-100 text-left text-xs uppercase text-gray-600">
+            <tr><th className="p-3">Code</th><th className="p-3">Name</th><th className="p-3">Status</th><th className="p-3">Current Rate</th><th className="p-3">Created</th></tr>
+          </thead>
+          <tbody>
+            {branches.map(b => (
+              <tr key={b.id} className="border-t">
+                <td className="p-3 font-mono">{b.code}</td>
+                <td className="p-3">{b.name}</td>
+                <td className="p-3">{b.status}</td>
+                <td className="p-3">{currentRate(b.id) != null ? currentRate(b.id) + '%' : 'Not set'}</td>
+                <td className="p-3">{fmtDate(b.created_at)}</td>
+              </tr>
+            ))}
+            {branches.length === 0 && <tr><td colSpan="5" className="p-4 text-gray-500">No branches yet.</td></tr>}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
+
+/* ---------------- CUSTOMERS ---------------- */
+function CustomersTab() {
+  const [query, setQuery] = useState('');
+  const [results, setResults] = useState([]);
+  const [branches, setBranches] = useState([]);
+  const [selected, setSelected] = useState(null);
+  const [wallets, setWallets] = useState([]);
+  const [ledger, setLedger] = useState([]);
+  const [form, setForm] = useState({ full_name: '', phone: '', email: '', address: '', date_of_birth: '', home_branch_id: '' });
+  const [msg, setMsg] = useState(null);
+
+  async function loadBranches() {
+    const { data } = await supabase.from('branches').select('*').eq('status', 'active').order('name');
+    setBranches(data || []);
+  }
+  useEffect(() => { loadBranches(); }, []);
+
+  async function search(e) {
+    if (e) e.preventDefault();
+    setMsg(null);
+    const { data, error } = await supabase.rpc('search_customers', { p_query: query.trim() });
+    if (error) return setMsg({ type: 'err', text: error.message });
+    setResults(data || []);
+  }
+
+  async function viewCustomer(c) {
+    setSelected(c); setMsg(null);
+    const [{ data: w }, { data: l }] = await Promise.all([
+      supabase.from('branch_wallet_balances').select('*, branches(name, code)').eq('customer_id', c.customer_id),
+      supabase.from('reward_transactions').select('*').eq('customer_id', c.customer_id).order('created_at', { ascending: false }).limit(20)
+    ]);
+    setWallets(w || []);
+    setLedger(l || []);
+  }
+
+  async function register(e) {
+    e.preventDefault(); setMsg(null);
+    const { data, error } = await supabase.rpc('register_customer', {
+      p_full_name: form.full_name.trim(),
+      p_phone: form.phone.trim(),
+      p_email: form.email.trim(),
+      p_address: form.address.trim(),
+      p_date_of_birth: form.date_of_birth,
+      p_home_branch_id: form.home_branch_id
+    });
+    if (error) return setMsg({ type: 'err', text: error.message });
+    const row = data?.[0];
+    setMsg({ type: 'ok', text: `Registered ${row?.customer_number || ''} — ${form.full_name}` });
+    setForm({ full_name: '', phone: '', email: '', address: '', date_of_birth: '', home_branch_id: '' });
+    search();
+  }
+
+  return (
+    <div className="space-y-6">
+      {msg && <div className={`px-4 py-3 rounded-md text-sm ${msg.type === 'ok' ? 'bg-green-50 text-green-800 border border-green-200' : 'bg-red-50 text-red-700 border border-red-200'}`}>{msg.text}</div>}
+
+      <div className="grid md:grid-cols-2 gap-6">
+        <div className="bg-white rounded-lg shadow p-5">
+          <h3 className="font-semibold text-gray-900 mb-3">Register Customer</h3>
+          <form onSubmit={register} className="space-y-3">
+            <input placeholder="Full name" value={form.full_name} onChange={e => setForm({ ...form, full_name: e.target.value })} required className="w-full px-3 py-2 border rounded-md text-sm" />
+            <div className="grid grid-cols-2 gap-3">
+              <input placeholder="Phone (e.g. 080...)" value={form.phone} onChange={e => setForm({ ...form, phone: e.target.value })} required className="px-3 py-2 border rounded-md text-sm" />
+              <input type="email" placeholder="Email" value={form.email} onChange={e => setForm({ ...form, email: e.target.value })} required className="px-3 py-2 border rounded-md text-sm" />
+            </div>
+            <input placeholder="Residential address" value={form.address} onChange={e => setForm({ ...form, address: e.target.value })} required className="w-full px-3 py-2 border rounded-md text-sm" />
+            <div className="grid grid-cols-2 gap-3">
+              <input type="date" value={form.date_of_birth} onChange={e => setForm({ ...form, date_of_birth: e.target.value })} required className="px-3 py-2 border rounded-md text-sm" />
+              <select value={form.home_branch_id} onChange={e => setForm({ ...form, home_branch_id: e.target.value })} required className="px-3 py-2 border rounded-md text-sm">
+                <option value="">Home branch...</option>
+                {branches.map(b => <option key={b.id} value={b.id}>{b.code} — {b.name}</option>)}
+              </select>
+            </div>
+            <button className="bg-blue-600 text-white px-4 py-2 rounded-md text-sm font-medium">Register customer</button>
+          </form>
+        </div>
+
+        <div className="bg-white rounded-lg shadow p-5">
+          <h3 className="font-semibold text-gray-900 mb-3">Search Customers</h3>
+          <form onSubmit={search} className="flex gap-2 mb-4">
+            <input placeholder="Name, phone, email, or customer number" value={query} onChange={e => setQuery(e.target.value)} className="flex-1 px-3 py-2 border rounded-md text-sm" />
+            <button className="bg-gray-900 text-white px-4 py-2 rounded-md text-sm">Search</button>
+          </form>
+          <div className="space-y-2 max-h-64 overflow-auto">
+            {results.map(c => (
+              <button key={c.customer_id} onClick={() => viewCustomer(c)} className="w-full text-left border rounded-md p-3 hover:bg-blue-50 text-sm">
+                <span className="font-mono font-medium">{c.customer_number}</span> — {c.full_name}
+                <span className="block text-xs text-gray-500">{c.phone} · {c.home_branch_name}</span>
+              </button>
+            ))}
+            {results.length === 0 && query && <p className="text-gray-500 text-sm">No matches.</p>}
+          </div>
+        </div>
+      </div>
+
+      {selected && (
+        <div className="bg-white rounded-lg shadow p-5 space-y-4">
+          <div className="flex items-start justify-between">
+            <div>
+              <h3 className="text-lg font-bold text-gray-900">{selected.full_name}</h3>
+              <p className="text-sm text-gray-600"><span className="font-mono">{selected.customer_number}</span> · {selected.phone} · {selected.email}</p>
+            </div>
+            <button onClick={() => setSelected(null)} className="text-sm text-gray-500">Close</button>
+          </div>
+          <div>
+            <h4 className="font-medium text-gray-900 mb-2">Branch Wallets</h4>
+            <div className="grid md:grid-cols-3 gap-3">
+              {wallets.map(w => (
+                <div key={w.branch_id} className="border rounded-md p-3">
+                  <p className="text-xs text-gray-500">{w.branches?.code} — {w.branches?.name}</p>
+                  <p className="text-xl font-bold text-gray-900">₦{fmt(w.balance)}</p>
+                </div>
+              ))}
+              {wallets.length === 0 && <p className="text-sm text-gray-500">No wallet activity yet.</p>}
+            </div>
+          </div>
+          <div>
+            <h4 className="font-medium text-gray-900 mb-2">Recent Ledger</h4>
+            <div className="overflow-auto max-h-64 border rounded-md">
+              <table className="w-full text-xs">
+                <thead className="bg-gray-100 text-left"><tr><th className="p-2">Type</th><th className="p-2">Amount</th><th className="p-2">Reason</th><th className="p-2">When</th></tr></thead>
+                <tbody>
+                  {ledger.map(l => (
+                    <tr key={l.id} className="border-t">
+                      <td className="p-2 font-mono">{l.transaction_type}</td>
+                      <td className={`p-2 font-medium ${Number(l.amount) >= 0 ? 'text-green-700' : 'text-red-700'}`}>{Number(l.amount) >= 0 ? '+' : ''}{fmt(l.amount)}</td>
+                      <td className="p-2">{l.reason}</td>
+                      <td className="p-2">{fmtDate(l.created_at)}</td>
+                    </tr>
+                  ))}
+                  {ledger.length === 0 && <tr><td colSpan="4" className="p-3 text-gray-500">No ledger entries.</td></tr>}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/* ---------------- PURCHASES ---------------- */
+function PurchasesTab() {
+  const [branches, setBranches] = useState([]);
+  const [query, setQuery] = useState('');
+  const [customers, setCustomers] = useState([]);
+  const [picked, setPicked] = useState(null);
+  const [form, setForm] = useState({ branch_id: '', receipt_reference: '', actual_purchase_at: '', gross_amount: '', rewards_redeemed_amount: '0' });
+  const [authReq, setAuthReq] = useState(null);
+  const [authId, setAuthId] = useState('');
+  const [reason, setReason] = useState('');
+  const [pendingAuths, setPendingAuths] = useState([]);
+  const [msg, setMsg] = useState(null);
+
+  async function load() {
+    const [{ data: b }, { data: a }] = await Promise.all([
+      supabase.from('branches').select('*').eq('status', 'active').order('name'),
+      supabase.from('purchase_authorisations').select('*').eq('status', 'pending').order('requested_at', { ascending: false })
+    ]);
+    setBranches(b || []);
+    setPendingAuths(a || []);
+  }
+  useEffect(() => { load(); }, []);
+
+  async function searchCustomers() {
+    if (query.trim().length < 2) return;
+    const { data, error } = await supabase.rpc('search_customers', { p_query: query.trim() });
+    if (error) return setMsg({ type: 'err', text: error.message });
+    setCustomers(data || []);
+  }
+
+  async function submitPurchase(e) {
+    e.preventDefault(); setMsg(null);
+    if (!picked) return setMsg({ type: 'err', text: 'Pick a customer first.' });
+    const ts = form.actual_purchase_at ? new Date(form.actual_purchase_at).toISOString() : new Date().toISOString();
+    const { data, error } = await supabase.rpc('record_purchase', {
+      p_customer_id: picked.customer_id,
+      p_branch_id: form.branch_id,
+      p_receipt_reference: form.receipt_reference.trim(),
+      p_actual_purchase_at: ts,
+      p_gross_amount: Number(form.gross_amount),
+      p_rewards_redeemed_amount: Number(form.rewards_redeemed_amount || 0),
+      p_authorisation_id: authId || null
+    });
+    if (error) return setMsg({ type: 'err', text: error.message });
+    const row = data?.[0];
+    setMsg({ type: 'ok', text: `Purchase recorded. Reward earned: ₦${fmt(row?.reward_amount)}` });
+    setForm({ branch_id: form.branch_id, receipt_reference: '', actual_purchase_at: '', gross_amount: '', rewards_redeemed_amount: '0' });
+    setAuthId('');
+  }
+
+  async function requestAuth() {
+    if (!picked || !form.branch_id) return setMsg({ type: 'err', text: 'Pick customer and branch first.' });
+    const { data, error } = await supabase.rpc('request_cross_branch_purchase', {
+      p_customer_id: picked.customer_id,
+      p_purchasing_branch_id: form.branch_id,
+      p_receipt_reference: form.receipt_reference.trim(),
+      p_actual_purchase_at: form.actual_purchase_at ? new Date(form.actual_purchase_at).toISOString() : new Date().toISOString(),
+      p_gross_amount: Number(form.gross_amount),
+      p_rewards_redeemed_amount: Number(form.rewards_redeemed_amount || 0),
+      p_reason: reason.trim()
+    });
+    if (error) return setMsg({ type: 'err', text: error.message });
+    setAuthReq(data); setAuthId(data); setMsg({ type: 'ok', text: 'Cross-branch authorisation requested. Approve it in the pending list.' });
+    load();
+  }
+
+  async function decide(id, decision) {
+    const { error } = await supabase.rpc('decide_cross_branch_purchase', { p_authorisation_id: id, p_decision: decision, p_notes: '' });
+    if (error) return setMsg({ type: 'err', text: error.message });
+    setMsg({ type: 'ok', text: `Authorisation ${decision}.` });
+    load();
+  }
+
+  const crossBranch = picked && form.branch_id && picked.home_branch_id !== form.branch_id;
+
+  return (
+    <div className="space-y-6">
+      {msg && <div className={`px-4 py-3 rounded-md text-sm ${msg.type === 'ok' ? 'bg-green-50 text-green-800 border border-green-200' : 'bg-red-50 text-red-700 border border-red-200'}`}>{msg.text}</div>}
+
+      <div className="bg-white rounded-lg shadow p-5">
+        <h3 className="font-semibold text-gray-900 mb-3">1. Find Customer</h3>
+        <div className="flex gap-2 mb-3">
+          <input placeholder="Name, phone, email, or customer number" value={query} onChange={e => setQuery(e.target.value)} className="flex-1 px-3 py-2 border rounded-md text-sm" />
+          <button onClick={searchCustomers} className="bg-gray-900 text-white px-4 py-2 rounded-md text-sm">Search</button>
+        </div>
+        {customers.length > 0 && (
+          <div className="grid md:grid-cols-2 gap-2">
+            {customers.map(c => (
+              <button key={c.customer_id} onClick={() => setPicked(c)} className={`text-left border rounded-md p-2 text-sm ${picked?.customer_id === c.customer_id ? 'bg-blue-50 border-blue-400' : ''}`}>
+                <span className="font-mono">{c.customer_number}</span> — {c.full_name}
+              </button>
+            ))}
+          </div>
+        )}
+        {picked && <p className="mt-3 text-sm text-gray-700">Selected: <b>{picked.full_name}</b> ({picked.customer_number}) — Home branch: {picked.home_branch_name}</p>}
+      </div>
+
+      <div className="bg-white rounded-lg shadow p-5">
+        <h3 className="font-semibold text-gray-900 mb-3">2. Purchase Details</h3>
+        <form onSubmit={submitPurchase} className="space-y-3">
+          <div className="grid md:grid-cols-2 gap-3">
+            <select value={form.branch_id} onChange={e => setForm({ ...form, branch_id: e.target.value })} required className="px-3 py-2 border rounded-md text-sm">
+              <option value="">Purchasing branch...</option>
+              {branches.map(b => <option key={b.id} value={b.id}>{b.code} — {b.name}</option>)}
+            </select>
+            <input placeholder="Receipt reference" value={form.receipt_reference} onChange={e => setForm({ ...form, receipt_reference: e.target.value })} required className="px-3 py-2 border rounded-md text-sm" />
+            <input type="datetime-local" value={form.actual_purchase_at} onChange={e => setForm({ ...form, actual_purchase_at: e.target.value })} className="px-3 py-2 border rounded-md text-sm" />
+            <input type="number" step="0.01" placeholder="Gross amount (₦)" value={form.gross_amount} onChange={e => setForm({ ...form, gross_amount: e.target.value })} required className="px-3 py-2 border rounded-md text-sm" />
+            <input type="number" step="0.01" placeholder="Rewards redeemed (₦)" value={form.rewards_redeemed_amount} onChange={e => setForm({ ...form, rewards_redeemed_amount: e.target.value })} className="px-3 py-2 border rounded-md text-sm" />
+          </div>
+
+          {crossBranch && (
+            <div className="bg-yellow-50 border border-yellow-200 rounded-md p-3 text-sm space-y-2">
+              <p className="font-medium text-yellow-800">Cross-branch purchase — approval required</p>
+              <div className="flex gap-2">
+                <input placeholder="Reason for cross-branch purchase" value={reason} onChange={e => setReason(e.target.value)} className="flex-1 px-3 py-1.5 border rounded text-sm" />
+                <button type="button" onClick={requestAuth} className="bg-yellow-700 text-white px-3 py-1.5 rounded text-sm">Request approval</button>
+              </div>
+              {authId && <p className="text-xs text-yellow-800">Authorisation: <span className="font-mono">{authId}</span></p>}
+              <input placeholder="Paste approved authorisation ID (or request above)" value={authId} onChange={e => setAuthId(e.target.value)} className="w-full px-3 py-1.5 border rounded text-xs font-mono" />
+            </div>
+          )}
+
+          <button className="bg-blue-600 text-white px-4 py-2 rounded-md text-sm font-medium">Record purchase</button>
+        </form>
+      </div>
+
+      {pendingAuths.length > 0 && (
+        <div className="bg-white rounded-lg shadow p-5">
+          <h3 className="font-semibold text-gray-900 mb-3">Pending Cross-Branch Approvals</h3>
+          <div className="space-y-2">
+            {pendingAuths.map(a => (
+              <div key={a.id} className="border rounded-md p-3 text-sm flex items-center justify-between gap-3">
+                <div>
+                  <p className="font-mono text-xs text-gray-500">{a.id}</p>
+                  <p>Receipt <b>{a.receipt_reference}</b> · Gross ₦{fmt(a.gross_amount)} · Reason: {a.requested_reason}</p>
+                </div>
+                <div className="flex gap-2">
+                  <button onClick={() => decide(a.id, 'approved')} className="bg-green-600 text-white px-3 py-1 rounded text-xs">Approve</button>
+                  <button onClick={() => decide(a.id, 'rejected')} className="bg-red-600 text-white px-3 py-1 rounded text-xs">Reject</button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/* ---------------- REFUNDS ---------------- */
+function RefundsTab() {
+  const [receipt, setReceipt] = useState('');
+  const [purchase, setPurchase] = useState(null);
+  const [returned, setReturned] = useState('');
+  const [notes, setNotes] = useState('');
+  const [verification, setVerification] = useState('');
+  const [msg, setMsg] = useState(null);
+
+  async function findPurchase(e) {
+    e.preventDefault(); setMsg(null); setPurchase(null);
+    const { data, error } = await supabase.from('purchases')
+      .select('*, customers(full_name, customer_number), branches(name, code)')
+      .eq('receipt_reference', receipt.trim()).limit(1).maybeSingle();
+    if (error) return setMsg({ type: 'err', text: error.message });
+    if (!data) return setMsg({ type: 'err', text: 'Purchase not found for that receipt.' });
+    setPurchase(data);
+  }
+
+  async function submitRefund(e) {
+    e.preventDefault(); setMsg(null);
+    const { data, error } = await supabase.rpc('process_purchase_refund', {
+      p_purchase_id: purchase.id,
+      p_returned_value: Number(returned),
+      p_receipt_verification_notes: verification.trim(),
+      p_notes: notes.trim() || null
+    });
+    if (error) return setMsg({ type: 'err', text: error.message });
+    setMsg({ type: 'ok', text: `Refund processed. Refund ID: ${data}` });
+    setReturned(''); setNotes(''); setVerification('');
+  }
+
+  return (
+    <div className="space-y-6">
+      {msg && <div className={`px-4 py-3 rounded-md text-sm ${msg.type === 'ok' ? 'bg-green-50 text-green-800 border border-green-200' : 'bg-red-50 text-red-700 border border-red-200'}`}>{msg.text}</div>}
+
+      <div className="bg-white rounded-lg shadow p-5">
+        <h3 className="font-semibold text-gray-900 mb-3">Find Original Purchase</h3>
+        <form onSubmit={findPurchase} className="flex gap-2">
+          <input placeholder="Receipt reference" value={receipt} onChange={e => setReceipt(e.target.value)} required className="flex-1 px-3 py-2 border rounded-md text-sm" />
+          <button className="bg-gray-900 text-white px-4 py-2 rounded-md text-sm">Find</button>
+        </form>
+      </div>
+
+      {purchase && (
+        <div className="bg-white rounded-lg shadow p-5 space-y-4">
+          <div className="grid grid-cols-2 md:grid-cols-4 gap-3 text-sm">
+            <div><p className="text-xs text-gray-500">Customer</p><p className="font-medium">{purchase.customers?.full_name}</p></div>
+            <div><p className="text-xs text-gray-500">Branch</p><p className="font-medium">{purchase.branches?.name}</p></div>
+            <div><p className="text-xs text-gray-500">Gross</p><p className="font-medium">₦{fmt(purchase.gross_amount)}</p></div>
+            <div><p className="text-xs text-gray-500">Original Rate</p><p className="font-medium">{purchase.reward_rate_percent}%</p></div>
+          </div>
+          <form onSubmit={submitRefund} className="space-y-3 border-t pt-4">
+            <input type="number" step="0.01" placeholder="Returned value (₦)" value={returned} onChange={e => setReturned(e.target.value)} required className="w-full px-3 py-2 border rounded-md text-sm" />
+            <input placeholder="Receipt verification notes (mandatory)" value={verification} onChange={e => setVerification(e.target.value)} required className="w-full px-3 py-2 border rounded-md text-sm" />
+            <input placeholder="Optional notes" value={notes} onChange={e => setNotes(e.target.value)} className="w-full px-3 py-2 border rounded-md text-sm" />
+            <button className="bg-red-600 text-white px-4 py-2 rounded-md text-sm font-medium">Process refund</button>
+          </form>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/* ---------------- ADJUSTMENTS & REVERSALS ---------------- */
+function AdjustmentsTab() {
+  const [branches, setBranches] = useState([]);
+  const [query, setQuery] = useState('');
+  const [customers, setCustomers] = useState([]);
+  const [picked, setPicked] = useState(null);
+  const [form, setForm] = useState({ branch_id: '', amount: '', direction: 'credit', reason: '', reference: '' });
+  const [recent, setRecent] = useState([]);
+  const [msg, setMsg] = useState(null);
+
+  async function load() {
+    const [{ data: b }, { data: r }] = await Promise.all([
+      supabase.from('branches').select('*').eq('status', 'active').order('name'),
+      supabase.from('reward_transactions').select('*').order('created_at', { ascending: false }).limit(20)
+    ]);
+    setBranches(b || []); setRecent(r || []);
+  }
+  useEffect(() => { load(); }, []);
+
+  async function search() {
+    if (query.trim().length < 2) return;
+    const { data } = await supabase.rpc('search_customers', { p_query: query.trim() });
+    setCustomers(data || []);
+  }
+
+  async function adjust(e) {
+    e.preventDefault(); setMsg(null);
+    if (!picked) return setMsg({ type: 'err', text: 'Pick a customer first.' });
+    const { data, error } = await supabase.rpc('adjust_reward', {
+      p_customer_id: picked.customer_id,
+      p_branch_id: form.branch_id,
+      p_amount: Number(form.amount),
+      p_direction: form.direction,
+      p_reason: form.reason.trim(),
+      p_supporting_reference: form.reference.trim() || null
+    });
+    if (error) return setMsg({ type: 'err', text: error.message });
+    setMsg({ type: 'ok', text: `Adjustment created. Ledger transaction: ${data}` });
+    setForm({ ...form, amount: '', reason: '', reference: '' });
+    load();
+  }
+
+  async function reverse(tx) {
+    const reason = prompt('Reason for reversal:');
+    if (!reason) return;
+    const { data, error } = await supabase.rpc('reverse_transaction', {
+      p_transaction_id: tx.id,
+      p_reason: reason
+    });
+    if (error) return setMsg({ type: 'err', text: error.message });
+    setMsg({ type: 'ok', text: `Reversed. Reversal transaction ID: ${data}` });
+    load();
+  }
+
+  return (
+    <div className="space-y-6">
+      {msg && <div className={`px-4 py-3 rounded-md text-sm ${msg.type === 'ok' ? 'bg-green-50 text-green-800 border border-green-200' : 'bg-red-50 text-red-700 border border-red-200'}`}>{msg.text}</div>}
+
+      <div className="bg-white rounded-lg shadow p-5">
+        <h3 className="font-semibold text-gray-900 mb-3">Manual Reward Adjustment</h3>
+        <div className="flex gap-2 mb-3">
+          <input placeholder="Search customer..." value={query} onChange={e => setQuery(e.target.value)} className="flex-1 px-3 py-2 border rounded-md text-sm" />
+          <button onClick={search} className="bg-gray-900 text-white px-4 py-2 rounded-md text-sm">Search</button>
+        </div>
+        {customers.length > 0 && (
+          <div className="grid md:grid-cols-2 gap-2 mb-4">
+            {customers.map(c => (
+              <button key={c.customer_id} onClick={() => setPicked(c)} className={`text-left border rounded-md p-2 text-sm ${picked?.customer_id === c.customer_id ? 'bg-blue-50 border-blue-400' : ''}`}>
+                <span className="font-mono">{c.customer_number}</span> — {c.full_name}
+              </button>
+            ))}
+          </div>
+        )}
+        <form onSubmit={adjust} className="space-y-3">
+          <div className="grid md:grid-cols-2 gap-3">
+            <select value={form.branch_id} onChange={e => setForm({ ...form, branch_id: e.target.value })} required className="px-3 py-2 border rounded-md text-sm">
+              <option value="">Branch wallet...</option>
+              {branches.map(b => <option key={b.id} value={b.id}>{b.code} — {b.name}</option>)}
+            </select>
+            <select value={form.direction} onChange={e => setForm({ ...form, direction: e.target.value })} className="px-3 py-2 border rounded-md text-sm">
+              <option value="credit">Credit (+)</option>
+              <option value="debit">Debit (−)</option>
+            </select>
+            <input type="number" step="0.01" placeholder="Amount (₦)" value={form.amount} onChange={e => setForm({ ...form, amount: e.target.value })} required className="px-3 py-2 border rounded-md text-sm" />
+            <input placeholder="Supporting reference (optional)" value={form.reference} onChange={e => setForm({ ...form, reference: e.target.value })} className="px-3 py-2 border rounded-md text-sm" />
+          </div>
+          <input placeholder="Reason (mandatory)" value={form.reason} onChange={e => setForm({ ...form, reason: e.target.value })} required className="w-full px-3 py-2 border rounded-md text-sm" />
+          <button className="bg-blue-600 text-white px-4 py-2 rounded-md text-sm font-medium">Apply adjustment</button>
+        </form>
+      </div>
+
+      <div className="bg-white rounded-lg shadow p-5">
+        <h3 className="font-semibold text-gray-900 mb-3">Recent Ledger Entries</h3>
+        <div className="overflow-auto">
+          <table className="w-full text-xs">
+            <thead className="bg-gray-100 text-left"><tr><th className="p-2">ID</th><th className="p-2">Type</th><th className="p-2">Amount</th><th className="p-2">Reason</th><th className="p-2">When</th><th className="p-2"></th></tr></thead>
+            <tbody>
+              {recent.map(tx => (
+                <tr key={tx.id} className="border-t">
+                  <td className="p-2 font-mono">{tx.id}</td>
+                  <td className="p-2 font-mono">{tx.transaction_type}</td>
+                  <td className={`p-2 font-medium ${Number(tx.amount) >= 0 ? 'text-green-700' : 'text-red-700'}`}>{fmt(tx.amount)}</td>
+                  <td className="p-2">{tx.reason}</td>
+                  <td className="p-2">{fmtDate(tx.created_at)}</td>
+                  <td className="p-2">
+                    {tx.transaction_type !== 'reversal' && Number(tx.amount) !== 0 && (
+                      <button onClick={() => reverse(tx)} className="text-red-600 underline">Reverse</button>
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/* ---------------- WORKSPACE ---------------- */
+function Workspace({ user, onLogout }) {
+  const [tab, setTab] = useState('overview');
   const [profile, setProfile] = useState(null);
-  const [assignment, setAssignment] = useState(null);
-  const [loading, setLoading] = useState(true);
-  const [diag, setDiag] = useState(null);
 
   useEffect(() => {
-    async function load() {
-      const errors = [];
-      let profileData = null, assignmentData = null, roleName = null, branchName = null;
-
-      try {
-        const r1 = await supabase.from('staff_profiles')
-          .select('full_name, employee_id, work_email, status')
-          .eq('id', user.id).maybeSingle();
-        if (r1.error) errors.push('staff_profiles → ' + r1.error.message);
-        profileData = r1.data;
-
-        const r2 = await supabase.from('staff_role_assignments')
-          .select('role_id, branch_id')
-          .eq('staff_id', user.id).is('ended_at', null).maybeSingle();
-        if (r2.error) errors.push('staff_role_assignments → ' + r2.error.message);
-        assignmentData = r2.data;
-
-        if (r2.data) {
-          const r3 = await supabase.from('roles').select('name').eq('id', r2.data.role_id).maybeSingle();
-          if (r3.error) errors.push('roles → ' + r3.error.message);
-          roleName = r3.data?.name;
-          if (r2.data.branch_id) {
-            const r4 = await supabase.from('branches').select('name').eq('id', r2.data.branch_id).maybeSingle();
-            if (r4.error) errors.push('branches → ' + r4.error.message);
-            branchName = r4.data?.name;
-          }
-        }
-      } catch (err) {
-        errors.push('Unexpected: ' + (err?.message || String(err)));
-      }
-
-      setProfile(profileData);
-      setAssignment({ roleName, branchName });
-      setDiag({ uid: user.id, email: user.email, errors, profileData, assignmentData });
-      setLoading(false);
-    }
-    load();
+    supabase.from('staff_profiles').select('full_name, employee_id').eq('id', user.id).maybeSingle()
+      .then(({ data }) => setProfile(data));
   }, [user.id]);
+
+  const tabs = [
+    ['overview', 'Overview'],
+    ['branches', 'Branches'],
+    ['customers', 'Customers'],
+    ['purchases', 'Purchases'],
+    ['refunds', 'Refunds'],
+    ['adjustments', 'Adjustments & Reversals']
+  ];
 
   return (
     <div className="min-h-screen bg-gray-50">
       <header className="bg-white border-b border-gray-200">
         <div className="max-w-6xl mx-auto px-4 py-4 flex items-center justify-between">
-          <h1 className="text-xl font-bold text-gray-900">Penafort Loyalty</h1>
+          <div>
+            <h1 className="text-lg font-bold text-gray-900">Penafort Loyalty</h1>
+            <p className="text-xs text-gray-500">{profile?.full_name || user.email} · {profile?.employee_id || ''}</p>
+          </div>
           <button onClick={onLogout} className="text-sm text-gray-600 hover:text-gray-900">Sign out</button>
+        </div>
+        <div className="max-w-6xl mx-auto px-4 flex gap-1 overflow-x-auto">
+          {tabs.map(([id, label]) => (
+            <button key={id} onClick={() => setTab(id)}
+              className={`px-4 py-2 text-sm font-medium border-b-2 whitespace-nowrap ${tab === id ? 'border-blue-600 text-blue-700' : 'border-transparent text-gray-600 hover:text-gray-900'}`}>
+              {label}
+            </button>
+          ))}
         </div>
       </header>
       <main className="max-w-6xl mx-auto p-6">
-        {loading ? (
-          <p className="text-gray-500">Loading...</p>
-        ) : (
-          <div className="bg-white rounded-lg shadow p-6 space-y-4">
-            <div>
-              <h2 className="text-2xl font-bold text-gray-900 mb-1">
-                Welcome, {profile?.full_name || user.email}
-              </h2>
-              <p className="text-gray-600">
-                {assignment?.roleName}{assignment?.branchName ? ` — ${assignment.branchName}` : ' — Organisation-wide'}
-              </p>
-              <div className="border-t border-gray-200 pt-3 mt-3 space-y-1">
-                <p className="text-sm text-gray-500">Signed in as <span className="font-mono">{user.email}</span></p>
-                <p className="text-sm text-gray-500">Employee ID: <span className="font-mono">{profile?.employee_id || '—'}</span></p>
-              </div>
-            </div>
-
-            {diag?.errors?.length > 0 && (
-              <div className="bg-red-50 border border-red-200 text-red-700 px-3 py-2 rounded-md text-sm">
-                <p className="font-bold mb-1">Errors</p>
-                <ul className="list-disc ml-5 space-y-1">
-                  {diag.errors.map((e, i) => <li key={i}>{e}</li>)}
-                </ul>
-              </div>
-            )}
-
-            <details className="text-xs text-gray-500">
-              <summary className="cursor-pointer">Diagnostics</summary>
-              <pre className="mt-2 bg-gray-100 p-3 rounded overflow-auto">{JSON.stringify(diag, null, 2)}</pre>
-            </details>
-          </div>
-        )}
+        {tab === 'overview' && <OverviewTab />}
+        {tab === 'branches' && <BranchesTab />}
+        {tab === 'customers' && <CustomersTab />}
+        {tab === 'purchases' && <PurchasesTab />}
+        {tab === 'refunds' && <RefundsTab />}
+        {tab === 'adjustments' && <AdjustmentsTab />}
       </main>
     </div>
   );
@@ -156,6 +770,7 @@ function DashboardPage({ user, onLogout }) {
 function App() {
   const [user, setUser] = useState(null);
   const [checking, setChecking] = useState(true);
+
   useEffect(() => {
     supabase.auth.getSession().then(({ data: { session } }) => {
       setUser(session?.user || null); setChecking(false);
@@ -166,7 +781,7 @@ function App() {
 
   if (checking) return <div className="min-h-screen flex items-center justify-center"><p className="text-gray-500">Loading...</p></div>;
   if (!user) return <LoginPage onLogin={setUser} />;
-  return <DashboardPage user={user} onLogout={() => { supabase.auth.signOut(); setUser(null); }} />;
+  return <Workspace user={user} onLogout={() => { supabase.auth.signOut(); setUser(null); }} />;
 }
 
 ReactDOM.createRoot(document.getElementById('root')).render(<App />);
