@@ -15,8 +15,8 @@
 <script type="text/babel">
 const { useState, useEffect } = React;
 
-const SUPABASE_URL = 'https://baaafhyjoytgkxiapizb.supabase.co';
-const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImJhYWFmaHlqb3l0Z2t4aWFwaXpiIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTg1NDY2NzAsImV4cCI6MjExNDEyMjY3MH0.yURkZEib0g2JdBKr8luQob7R2rDc3w0kmNbss_Bb8Zg';
+const SUPABASE_URL = 'PASTE_YOUR_URL_HERE';
+const SUPABASE_ANON_KEY = 'PASTE_YOUR_ANON_KEY_HERE';
 
 const supabase = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
 
@@ -65,33 +65,43 @@ function DashboardPage({ user, onLogout }) {
   const [profile, setProfile] = useState(null);
   const [assignment, setAssignment] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [diag, setDiag] = useState(null);
 
   useEffect(() => {
     async function load() {
-      const { data: profileData } = await supabase
-        .from('staff_profiles')
-        .select('full_name, employee_id, work_email, status')
-        .eq('id', user.id)
-        .maybeSingle();
+      const errors = [];
+      let profileData = null, assignmentData = null, roleName = null, branchName = null;
 
-      const { data: assignmentData } = await supabase
-        .from('staff_role_assignments')
-        .select('role_id, branch_id')
-        .eq('staff_id', user.id)
-        .is('ended_at', null)
-        .maybeSingle();
+      try {
+        const r1 = await supabase.from('staff_profiles')
+          .select('full_name, employee_id, work_email, status')
+          .eq('id', user.id).maybeSingle();
+        if (r1.error) errors.push('staff_profiles → ' + r1.error.message);
+        profileData = r1.data;
 
-      let roleName = null, branchName = null;
-      if (assignmentData) {
-        const { data: roleData } = await supabase.from('roles').select('name').eq('id', assignmentData.role_id).maybeSingle();
-        roleName = roleData?.name;
-        if (assignmentData.branch_id) {
-          const { data: branchData } = await supabase.from('branches').select('name').eq('id', assignmentData.branch_id).maybeSingle();
-          branchName = branchData?.name;
+        const r2 = await supabase.from('staff_role_assignments')
+          .select('role_id, branch_id')
+          .eq('staff_id', user.id).is('ended_at', null).maybeSingle();
+        if (r2.error) errors.push('staff_role_assignments → ' + r2.error.message);
+        assignmentData = r2.data;
+
+        if (r2.data) {
+          const r3 = await supabase.from('roles').select('name').eq('id', r2.data.role_id).maybeSingle();
+          if (r3.error) errors.push('roles → ' + r3.error.message);
+          roleName = r3.data?.name;
+          if (r2.data.branch_id) {
+            const r4 = await supabase.from('branches').select('name').eq('id', r2.data.branch_id).maybeSingle();
+            if (r4.error) errors.push('branches → ' + r4.error.message);
+            branchName = r4.data?.name;
+          }
         }
+      } catch (err) {
+        errors.push('Unexpected: ' + (err?.message || String(err)));
       }
+
       setProfile(profileData);
       setAssignment({ roleName, branchName });
+      setDiag({ uid: user.id, email: user.email, errors, profileData, assignmentData });
       setLoading(false);
     }
     load();
@@ -109,17 +119,33 @@ function DashboardPage({ user, onLogout }) {
         {loading ? (
           <p className="text-gray-500">Loading...</p>
         ) : (
-          <div className="bg-white rounded-lg shadow p-6">
-            <h2 className="text-2xl font-bold text-gray-900 mb-1">
-              Welcome, {profile?.full_name || user.email}
-            </h2>
-            <p className="text-gray-600 mb-6">
-              {assignment?.roleName}{assignment?.branchName ? ` — ${assignment.branchName}` : ' — Organisation-wide'}
-            </p>
-            <div className="border-t border-gray-200 pt-4 space-y-1">
-              <p className="text-sm text-gray-500">Signed in as <span className="font-mono">{user.email}</span></p>
-              <p className="text-sm text-gray-500">Employee ID: <span className="font-mono">{profile?.employee_id}</span></p>
+          <div className="bg-white rounded-lg shadow p-6 space-y-4">
+            <div>
+              <h2 className="text-2xl font-bold text-gray-900 mb-1">
+                Welcome, {profile?.full_name || user.email}
+              </h2>
+              <p className="text-gray-600">
+                {assignment?.roleName}{assignment?.branchName ? ` — ${assignment.branchName}` : ' — Organisation-wide'}
+              </p>
+              <div className="border-t border-gray-200 pt-3 mt-3 space-y-1">
+                <p className="text-sm text-gray-500">Signed in as <span className="font-mono">{user.email}</span></p>
+                <p className="text-sm text-gray-500">Employee ID: <span className="font-mono">{profile?.employee_id || '—'}</span></p>
+              </div>
             </div>
+
+            {diag?.errors?.length > 0 && (
+              <div className="bg-red-50 border border-red-200 text-red-700 px-3 py-2 rounded-md text-sm">
+                <p className="font-bold mb-1">Errors</p>
+                <ul className="list-disc ml-5 space-y-1">
+                  {diag.errors.map((e, i) => <li key={i}>{e}</li>)}
+                </ul>
+              </div>
+            )}
+
+            <details className="text-xs text-gray-500">
+              <summary className="cursor-pointer">Diagnostics</summary>
+              <pre className="mt-2 bg-gray-100 p-3 rounded overflow-auto">{JSON.stringify(diag, null, 2)}</pre>
+            </details>
           </div>
         )}
       </main>
