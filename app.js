@@ -128,8 +128,7 @@
             ${err && html`<div className="alert alert-err">${err}</div>`}
             <button className="btn btn-primary btn-block" type="submit" disabled=${busy}>${busy ? 'Signing in…' : 'Sign in'}</button>
           </form>
-          <p className="login-note"></p>
-        </div>
+          </div>
       </section>
     </div>`;
   }
@@ -531,7 +530,7 @@
               </div>
               <div className="field"><label className="label">Branch (if branch-scoped)</label>
                 <select className="select" value=${form.branch_id} onChange=${(e) => setForm({ ...form, branch_id: e.target.value })}>
-                  <option value="">(only if allowed)</option>
+                  <option value="">All branches (if allowed)</option>
                   ${activeBranches.map((b) => html`<option key=${b.id} value=${b.id}>${b.code} — ${b.name}</option>`)}
                 </select>
               </div>
@@ -558,7 +557,7 @@
               </div>
               <div className="field"><label className="label">Branch</label>
                 <select className="select" value=${change.branch_id} onChange=${(e) => setChange({ ...change, branch_id: e.target.value })}>
-                  <option value="">(only if allowed)</option>
+                  <option value="">All branches (if allowed)</option>
                   ${activeBranches.map((b) => html`<option key=${b.id} value=${b.id}>${b.code} — ${b.name}</option>`)}
                 </select>
               </div>
@@ -1763,7 +1762,7 @@
               <div><div className="label">Numeric padding</div><div>${cns.numeric_padding}</div></div>
               <div><div className="label">Configured</div><div><span className=${'badge ' + (cns.configured ? 'badge-green' : 'badge-amber')}>${cns.configured ? 'Yes' : 'No'}</span></div></div>
             </div>
-            <div><div className="label">Notes</div><div className="small muted">{cns.notes || '—'}</div></div>
+            <div><div className="label">Notes</div><div className="small muted">${cns.notes || '—'}</div></div>
           </div>`}
         </div>
       </div>
