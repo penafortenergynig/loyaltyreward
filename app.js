@@ -102,15 +102,15 @@
         </div>
         <div>
           <h1 className="auth-headline">Rewards that <span>travel</span> with every customer.</h1>
-          <p className="auth-sub">One customer identity across every branch. Separate wallets per branch. A permanent ledger behind every naira.</p>
+          <p className="auth-sub">Track member profiles, branch balances, receipts, and redemptions for Penafort Energy.</p>
           <div className="auth-pills">
-            <span className="auth-pill">Multi-branch wallets</span>
-            <span className="auth-pill">Immutable ledger</span>
-            <span className="auth-pill">72-hour receipts</span>
-            <span className="auth-pill">Audited by default</span>
+            <span className="auth-pill">Branch wallets</span>
+            
+            <span className="auth-pill">72h receipt window</span>
+            <span className="auth-pill">Activity logs</span>
           </div>
         </div>
-        <div className="auth-foot">PENAFORT ENERGY · LOYALTY OPERATING SYSTEM</div>
+        <div className="auth-foot">Penafort Energy · Staff Portal</div>
       </section>
       <section className="auth-side">
         <div className="auth-card">
@@ -128,7 +128,7 @@
             ${err && html`<div className="alert alert-err">${err}</div>`}
             <button className="btn btn-primary btn-block" type="submit" disabled=${busy}>${busy ? 'Signing in…' : 'Sign in'}</button>
           </form>
-          <p className="login-note">The customer portal is a separate, read-only customer-facing interface and is not part of this staff workspace.</p>
+          <p className="login-note"></p>
         </div>
       </section>
     </div>`;
@@ -249,7 +249,7 @@
         <div className="hero-inner">
           <div className="hero-eyebrow">${today}</div>
           <h1 className="hero-title">${greet}, ${first}.</h1>
-          <p className="hero-sub">Every reward, wallet and reversal is anchored to the immutable ledger. Wallet projections are reconciled against ledger truth.</p>
+          
           <div className="hero-stats">
             <div className="hero-stat"><div className="hero-stat-label">Branches</div><div className="hero-stat-value">${busy ? '—' : Number(metrics.branches || 0).toLocaleString()}</div></div>
             <div className="hero-stat"><div className="hero-stat-label">Customers</div><div className="hero-stat-value">${busy ? '—' : Number(metrics.customers || 0).toLocaleString()}</div></div>
@@ -445,7 +445,7 @@
     const selectedRole = (code) => roles.find((r) => r.code === code);
     const branchName = (id) => {
       const b = branches.find((x) => x.id === id);
-      return b ? b.code + ' — ' + b.name : 'Organisation-wide';
+      return b ? b.code + ' — ' + b.name : '';
     };
 
     async function createStaff(e) {
@@ -531,7 +531,7 @@
               </div>
               <div className="field"><label className="label">Branch (if branch-scoped)</label>
                 <select className="select" value=${form.branch_id} onChange=${(e) => setForm({ ...form, branch_id: e.target.value })}>
-                  <option value="">Organisation-wide (only if allowed)</option>
+                  <option value="">(only if allowed)</option>
                   ${activeBranches.map((b) => html`<option key=${b.id} value=${b.id}>${b.code} — ${b.name}</option>`)}
                 </select>
               </div>
@@ -558,7 +558,7 @@
               </div>
               <div className="field"><label className="label">Branch</label>
                 <select className="select" value=${change.branch_id} onChange=${(e) => setChange({ ...change, branch_id: e.target.value })}>
-                  <option value="">Organisation-wide (only if allowed)</option>
+                  <option value="">(only if allowed)</option>
                   ${activeBranches.map((b) => html`<option key=${b.id} value=${b.id}>${b.code} — ${b.name}</option>`)}
                 </select>
               </div>
@@ -1261,7 +1261,7 @@
     return html`<div>
       <${Notice} msg=${msg} />
       ${ctx.has('adjustment.create') && html`<div className="card card-pad mb-12">
-        <div className="card-title-row"><div><h3 className="card-title">Manual reward adjustment</h3><p className="card-sub">Exceptional corrections only. Reason is mandatory. Every adjustment creates an immutable ledger entry.</p></div></div>
+        <div className="card-title-row"><div><h3 className="card-title">Manual reward adjustment</h3></div></div>
         <div className="stack">
           <${CustomerPicker} picked=${picked} onPick=${setPicked} />
           <form onSubmit=${adjust} className="stack">
@@ -1736,14 +1736,14 @@
         <div className="card card-pad">
           <div className="card-title-row"><div><h3 className="card-title">Organisation profile</h3><p className="card-sub">Programme-wide configuration.</p></div></div>
           ${org && html`<div className="stack">
-            <div><div className="label">Organisation</div><div>{org.organisation_name}</div></div>
+            <div><div className="label">Organisation</div><div>${org.organisation_name}</div></div>
             <div className="form-grid">
-              <div><div className="label">Currency</div><div>{org.currency_code}</div></div>
-              <div><div className="label">Timezone</div><div>{org.business_timezone}</div></div>
+              <div><div className="label">Currency</div><div>${org.currency_code}</div></div>
+              <div><div className="label">Timezone</div><div>${org.business_timezone}</div></div>
             </div>
             <div className="form-grid">
-              <div><div className="label">Receipt deadline</div><div>{org.receipt_deadline_hours} hours</div></div>
-              <div><div className="label">Rewards expire</div><div>{org.rewards_expire ? 'Yes' : 'No'}</div></div>
+              <div><div className="label">Receipt deadline</div><div>${org.receipt_deadline_hours} hours</div></div>
+              <div><div className="label">Rewards expire</div><div>${org.rewards_expire ? "Yes" : "No"}</div></div>
             </div>
             <div><div className="label">Cross-branch redemption</div><div>
               <span className="badge badge-gray">${org.cross_branch_redemption_enabled ? 'Enabled' : 'Disabled'}</span>
@@ -1760,7 +1760,7 @@
               <div><div className="label">Suffix</div><div className="mono">${cns.suffix || '—'}</div></div>
             </div>
             <div className="form-grid">
-              <div><div className="label">Numeric padding</div><div>{cns.numeric_padding}</div></div>
+              <div><div className="label">Numeric padding</div><div>${cns.numeric_padding}</div></div>
               <div><div className="label">Configured</div><div><span className=${'badge ' + (cns.configured ? 'badge-green' : 'badge-amber')}>${cns.configured ? 'Yes' : 'No'}</span></div></div>
             </div>
             <div><div className="label">Notes</div><div className="small muted">{cns.notes || '—'}</div></div>
@@ -1831,7 +1831,7 @@
               <span>${n.label}</span>
             </button>`)}
           </nav>
-          <div className="sidebar-foot">${ctx.role ? ctx.role.name : 'Staff'}${ctx.branch ? ' · ' + ctx.branch.name : ' · Organisation-wide'}<br/>Immutable ledger · RLS enforced</div>
+          <div className="sidebar-foot">${ctx.role ? ctx.role.name : 'Staff'}${ctx.branch ? ' · ' + ctx.branch.name : ' · '}
         </div>
       </aside>
 
