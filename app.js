@@ -1830,7 +1830,7 @@
               <span>${n.label}</span>
             </button>`)}
           </nav>
-          <div className="sidebar-foot">${ctx.role ? ctx.role.name : 'Staff'}${ctx.branch ? ' · ' + ctx.branch.name : ' · '}
+          <div className="sidebar-foot">${ctx.role ? ctx.role.name : 'Staff'}${ctx.branch ? ' · ' + ctx.branch.name : ''}</div>
         </div>
       </aside>
 
