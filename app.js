@@ -715,6 +715,39 @@
       }
     }
 
+
+const EDGE_FUNCTIONS_BASE = "https://baaafhyjoytgkxiapizb.supabase.co/functions/v1";
+
+async function triggerWelcomeEmail(customer) {
+  if (!customer || !customer.email) return;
+  try {
+    const { data: sessionData } = await supabase.auth.getSession();
+    const accessToken = sessionData && sessionData.session && sessionData.session.access_token;
+    if (!accessToken) return;
+
+    await fetch(`${EDGE_FUNCTIONS_BASE}/send-loyalty-email`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${accessToken}`,
+      },
+      body: JSON.stringify({
+        email_type: "customer_welcome",
+        idempotency_key: `welcome-${customer.id}`,
+        recipient_email: customer.email,
+        customer_id: customer.id,
+        template_data: {
+          full_name: customer.full_name,
+          customer_number: customer.customer_number,
+          home_branch: customer.home_branch_name || "Iba, Village Bus Stop LASU-Iba Road",
+        },
+      }),
+    });
+  } catch (err) {
+    console.warn("Welcome email enqueue failed (non-blocking):", err);
+  }
+}
+
     async function register(e) {
       e.preventDefault();
       setMsg(null);
@@ -728,6 +761,14 @@
       });
       if (error) return setMsg({ type: 'err', text: error.message });
       const row = data && data[0];
+      if (row) {
+        void triggerWelcomeEmail({
+          ...row,
+          email: row.email || form.email.trim(),
+          full_name: row.full_name || form.full_name.trim(),
+          home_branch_name: branchLabel(row.home_branch_id || form.home_branch_id),
+        });
+      }
       setMsg({ type: 'ok', text: 'Registered ' + (row ? row.customer_number : '') + ' — ' + form.full_name });
       setForm({ full_name: '', phone: '', email: '', address: '', date_of_birth: '', home_branch_id: '' });
       if (ctx.has('customer.search') && q.trim().length >= 2) doSearch();
