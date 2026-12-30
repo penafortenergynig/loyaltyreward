@@ -204,7 +204,7 @@
         ${rows.map((c) => html`<button type="button" key=${c.customer_id}
           className=${'picker-item' + (picked && picked.customer_id === c.customer_id ? ' picked' : '')}
           onClick=${() => onPick(c)}>
-          <span><span className="mono">${c.customer_number}</span> · $${c.full_name}</span>
+          <span><span className="mono">${c.customer_number}</span> · ${c.full_name}</span>
           <span className="picker-meta">${c.phone} · ${c.home_branch_name}</span>
         </button>`)}
       </div>`}
@@ -1782,7 +1782,7 @@ async function requestCustomerEmailChangeFlow(customer, newEmail, reason = "") {
             <tbody>
               ${filtered.map((c) => html`<tr key=${c.id}>
                 <td className="mono">${c.customer_number}</td>
-                <td>$${c.full_name}</td>
+                <td>${c.full_name}</td>
                 <td>${c.phone}</td>
                 <td>${c.email}</td>
                 <td>${c.date_of_birth || '—'}</td>
