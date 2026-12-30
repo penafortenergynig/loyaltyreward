@@ -720,13 +720,20 @@
 const EDGE_FUNCTIONS_BASE = "https://baaafhyjoytgkxiapizb.supabase.co/functions/v1";
 
 async function triggerWelcomeEmail(customer) {
-  if (!customer || !customer.email) return;
+  const customerId = customer && (customer.id || customer.customer_id);
+  if (!customer || !customer.email || !customerId) {
+    console.warn("Welcome email skipped: missing email or customer id", customer);
+    return;
+  }
   try {
     const { data: sessionData } = await supabase.auth.getSession();
     const accessToken = sessionData && sessionData.session && sessionData.session.access_token;
-    if (!accessToken) return;
+    if (!accessToken) {
+      console.warn("Welcome email skipped: no active staff session");
+      return;
+    }
 
-    await fetch(`${EDGE_FUNCTIONS_BASE}/send-loyalty-email`, {
+    const res = await fetch(`${EDGE_FUNCTIONS_BASE}/send-loyalty-email`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -734,9 +741,9 @@ async function triggerWelcomeEmail(customer) {
       },
       body: JSON.stringify({
         email_type: "customer_welcome",
-        idempotency_key: `welcome-${customer.id}`,
+        idempotency_key: `welcome-${customerId}`,
         recipient_email: customer.email,
-        customer_id: customer.id,
+        customer_id: customerId,
         template_data: {
           full_name: customer.full_name,
           customer_number: customer.customer_number,
@@ -744,6 +751,10 @@ async function triggerWelcomeEmail(customer) {
         },
       }),
     });
+    if (!res.ok) {
+      const body = await res.text().catch(() => "");
+      console.warn("Welcome email rejected:", res.status, body);
+    }
   } catch (err) {
     console.warn("Welcome email enqueue failed (non-blocking):", err);
   }
