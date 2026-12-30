@@ -1,10 +1,12 @@
 [[redirects]]
-  from = "/portal"
+  from = "/p-9k4x2m"
   to = "/portal.html"
   status = 200
+  force = true
 
 [[headers]]
   for = "/portal.html"
   [headers.values]
     Content-Type = "text/html; charset=utf-8"
     Cache-Control = "no-cache"
+    X-Robots-Tag = "noindex, nofollow"
