@@ -650,6 +650,7 @@
     const [form, setForm] = useState({ full_name: '', phone: '', email: '', address: '', date_of_birth: '', home_branch_id: '' });
     const [edit, setEdit] = useState({ full_name: '', phone: '', address: '', date_of_birth: '', reason: '' });
     const [editBusy, setEditBusy] = useState(false);
+    const [emailChange, setEmailChange] = useState({ open: false, newEmail: '', reason: '', busy: false });
 
     async function loadBranches() {
       const { data } = await supabase.from('branches').select('id,code,name,status').order('name');
@@ -748,6 +749,73 @@ async function triggerWelcomeEmail(customer) {
   }
 }
 
+
+async function triggerEmailChangeVerification({
+  requestId,
+  customer,
+  newEmail,
+  rawToken,
+  expiresIn = "24 hours",
+}) {
+  const { data: sessionData } = await supabase.auth.getSession();
+  const accessToken = sessionData && sessionData.session && sessionData.session.access_token;
+  if (!accessToken) {
+    throw new Error("Missing active staff session for email verification dispatch.");
+  }
+
+  const verifyUrl = new URL(`${EDGE_FUNCTIONS_BASE}/verify-email-change`);
+  verifyUrl.searchParams.set("token", rawToken);
+
+  const res = await fetch(`${EDGE_FUNCTIONS_BASE}/send-loyalty-email`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${accessToken}`,
+    },
+    body: JSON.stringify({
+      email_type: "email_change_verification",
+      idempotency_key: `email-change-${requestId}`,
+      recipient_email: newEmail,
+      customer_id: customer.id,
+      email_change_request_id: requestId,
+      template_data: {
+        full_name: customer.full_name,
+        verify_url: verifyUrl.toString(),
+        expires_in: expiresIn,
+      },
+    }),
+  });
+
+  const payload = await res.json().catch(() => ({}));
+  if (!res.ok || !payload.ok) {
+    throw new Error(payload.error || "Failed to dispatch verification email.");
+  }
+  return payload;
+}
+
+async function requestCustomerEmailChangeFlow(customer, newEmail, reason = "") {
+  const { data, error } = await supabase.rpc("request_customer_email_change", {
+    p_customer_id: customer.id || customer.customer_id,
+    p_new_email: newEmail.trim(),
+    p_reason: reason.trim() || null,
+  });
+  if (error) throw error;
+
+  const reqRow = Array.isArray(data) ? data[0] : data;
+  if (!reqRow || !reqRow.request_id || !reqRow.raw_token) {
+    throw new Error("Email change request did not return a verification token.");
+  }
+
+  await triggerEmailChangeVerification({
+    requestId: reqRow.request_id,
+    customer: { ...customer, id: reqRow.customer_id },
+    newEmail: reqRow.new_email,
+    rawToken: reqRow.raw_token,
+  });
+
+  return reqRow;
+}
+
     async function register(e) {
       e.preventDefault();
       setMsg(null);
@@ -844,6 +912,28 @@ async function triggerWelcomeEmail(customer) {
           <div>
             <h3 className="card-title">${selected.full_name} <span className="mono muted">· ${selected.customer_number}</span></h3>
             <p className="card-sub">${selected.phone} · ${selected.email} · Home branch: ${branchLabel(selected.home_branch_id)} · Status: ${selected.status}</p>
+            <div className="mt-8">
+              <button type="button" className="btn btn-sm" onClick=${() => setEmailChange((s) => ({ ...s, open: !s.open, newEmail: '', reason: '' }))}>${emailChange.open ? 'Cancel email change' : 'Request Email Change'}</button>
+            </div>
+            ${emailChange.open && html`
+              <form className="card mt-12" onSubmit=${async (e) => {
+                e.preventDefault();
+                setEmailChange((s) => ({ ...s, busy: true }));
+                setMsg(null);
+                try {
+                  const reqRow = await requestCustomerEmailChangeFlow(selected, emailChange.newEmail, emailChange.reason);
+                  setEmailChange({ open: false, newEmail: '', reason: '', busy: false });
+                  setMsg({ type: 'ok', text: 'Verification email queued for ' + reqRow.new_email + '. Current email stays active until verified.' });
+                } catch (err) {
+                  setEmailChange((s) => ({ ...s, busy: false }));
+                  setMsg({ type: 'err', text: err.message || 'Email change request failed.' });
+                }
+              }}>
+                <div className="field"><label className="label">New Email</label><input className="input" type="email" required=${true} value=${emailChange.newEmail} onInput=${(e) => setEmailChange((s) => ({ ...s, newEmail: e.target.value }))} /></div>
+                <div className="field"><label className="label">Reason (optional)</label><input className="input" value=${emailChange.reason} onInput=${(e) => setEmailChange((s) => ({ ...s, reason: e.target.value }))} /></div>
+                <button type="submit" className="btn btn-primary" disabled=${emailChange.busy}>${emailChange.busy ? 'Sending...' : 'Send Verification Email'}</button>
+              </form>
+            `}
           </div>
           <button className="btn btn-ghost btn-sm" onClick=${() => setSelected(null)}>Close</button>
         </div>
