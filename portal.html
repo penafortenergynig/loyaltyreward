@@ -1,0 +1,344 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Penafort Loyalty · Customer Portal</title>
+  <style>
+    :root {
+      --bg: #f3f8f5;
+      --card: #ffffff;
+      --ink: #06231a;
+      --muted: #5d7568;
+      --forest: #0b3d2a;
+      --emerald: #158a5f;
+      --lime: #b8f24a;
+      --line: #dcebe3;
+      --soft: #eef6f1;
+      --danger: #b42318;
+      --danger-bg: #fef3f2;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--ink);
+      font-family: system-ui, -apple-system, Segoe UI, Roboto, Arial, sans-serif;
+      line-height: 1.5;
+    }
+    .topbar {
+      background: var(--forest);
+      color: #fff;
+      padding: 18px 20px;
+      border-bottom: 3px solid var(--lime);
+    }
+    .topbar-inner {
+      max-width: 980px;
+      margin: 0 auto;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    .brand-kicker {
+      font-size: 11px;
+      letter-spacing: .1em;
+      text-transform: uppercase;
+      color: var(--lime);
+      font-weight: 700;
+    }
+    .brand-title { font-size: 20px; font-weight: 700; margin: 2px 0 0; }
+    .container { max-width: 980px; margin: 24px auto; padding: 0 16px 48px; }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--line);
+      border-radius: 14px;
+      padding: 20px;
+      margin-bottom: 16px;
+    }
+    .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 16px; }
+    .kpi { background: var(--soft); border: 1px solid var(--line); border-radius: 12px; padding: 14px; }
+    .kpi-label { font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
+    .kpi-val { font-size: 24px; font-weight: 700; margin-top: 4px; color: var(--forest); }
+    label { display: block; font-size: 13px; font-weight: 600; margin-bottom: 6px; }
+    input {
+      width: 100%;
+      padding: 11px 12px;
+      border: 1px solid #bfd4c9;
+      border-radius: 10px;
+      font-size: 15px;
+      margin-bottom: 12px;
+    }
+    button {
+      background: var(--emerald);
+      color: #fff;
+      border: 0;
+      border-radius: 10px;
+      padding: 11px 16px;
+      font-size: 14px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    button.secondary { background: var(--forest); }
+    button.ghost { background: transparent; color: #fff; border: 1px solid rgba(255,255,255,.35); }
+    .msg { padding: 12px 14px; border-radius: 10px; margin-bottom: 14px; font-size: 14px; }
+    .msg.ok { background: var(--soft); border: 1px solid var(--emerald); color: var(--forest); }
+    .msg.err { background: var(--danger-bg); border: 1px solid var(--danger); color: var(--danger); }
+    table { width: 100%; border-collapse: collapse; font-size: 14px; }
+    th, td { text-align: left; padding: 10px 8px; border-bottom: 1px solid var(--line); }
+    th { font-size: 12px; color: var(--muted); text-transform: uppercase; }
+    .pill { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 12px; font-weight: 700; }
+    .pill.credit { background: #dcfce7; color: #166534; }
+    .pill.debit { background: #fee2e2; color: #991b1b; }
+    .hidden { display: none; }
+    .meta-row { display: flex; justify-content: space-between; padding: 8px 0; border-bottom: 1px solid var(--line); font-size: 14px; }
+    .meta-row:last-child { border-bottom: 0; }
+    .footer-note { font-size: 12px; color: var(--muted); text-align: center; margin-top: 24px; }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div>
+        <div class="brand-kicker">Penafort Energy</div>
+        <h1 class="brand-title">Loyalty Customer Portal</h1>
+      </div>
+      <div id="sessionActions" class="hidden">
+        <button id="signOutBtn" class="ghost" type="button">Sign Out</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <div id="alertBox" class="msg hidden"></div>
+
+    <section id="tokenPinCard" class="card hidden">
+      <h2 id="tokenPinTitle" style="margin-top:0;">Set Up Your 6-Digit PIN</h2>
+      <p style="color:var(--muted);">Enter and confirm your new 6-digit loyalty PIN.</p>
+      <form id="tokenPinForm">
+        <label for="tokenNewPin">New 6-Digit PIN</label>
+        <input id="tokenNewPin" type="password" inputmode="numeric" pattern="\d{6}" maxlength="6" required />
+        <label for="tokenConfirmPin">Confirm 6-Digit PIN</label>
+        <input id="tokenConfirmPin" type="password" inputmode="numeric" pattern="\d{6}" maxlength="6" required />
+        <button type="submit">Save PIN</button>
+      </form>
+    </section>
+
+    <section id="authCard" class="card" style="max-width:460px;margin:24px auto;">
+      <h2 style="margin-top:0;">Member Sign In</h2>
+      <p style="color:var(--muted);">Sign in with your Member ID or registered email and 6-digit PIN.</p>
+      <form id="pinLoginForm">
+        <label for="authIdentifier">Member ID or Email</label>
+        <input id="authIdentifier" type="text" required placeholder="PENA-001 or you@example.com" />
+        <label for="authPin">6-Digit PIN</label>
+        <input id="authPin" type="password" inputmode="numeric" pattern="\d{6}" maxlength="6" required />
+        <button type="submit">Sign In with PIN</button>
+      </form>
+    </section>
+
+    <section id="dashboard" class="hidden">
+      <div class="card">
+        <div class="grid-2">
+          <div class="kpi">
+            <div class="kpi-label">Points Balance</div>
+            <div id="pointsBalance" class="kpi-val">0</div>
+          </div>
+          <div class="kpi">
+            <div class="kpi-label">Member ID</div>
+            <div id="memberNumber" class="kpi-val" style="font-family:monospace;">—</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="grid-2">
+        <div class="card">
+          <h3 style="margin-top:0;">Read-Only Profile</h3>
+          <div id="profileRows"></div>
+        </div>
+
+        <div class="card">
+          <h3 style="margin-top:0;">PIN Security</h3>
+          <form id="changePinForm">
+            <label for="currentPin">Current 6-Digit PIN</label>
+            <input id="currentPin" type="password" inputmode="numeric" pattern="\d{6}" maxlength="6" required />
+            <label for="newPin">New 6-Digit PIN</label>
+            <input id="newPin" type="password" inputmode="numeric" pattern="\d{6}" maxlength="6" required />
+            <label for="confirmPin">Confirm New PIN</label>
+            <input id="confirmPin" type="password" inputmode="numeric" pattern="\d{6}" maxlength="6" required />
+            <button type="submit">Change PIN</button>
+          </form>
+          <hr style="border:0;border-top:1px solid var(--line);margin:16px 0;" />
+          <button id="requestResetBtn" class="secondary" type="button">Email Me a PIN Reset Link</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <h3 style="margin-top:0;">Branch Wallets</h3>
+        <div style="overflow-x:auto;">
+          <table>
+            <thead><tr><th>Branch</th><th>Points</th><th>Updated</th></tr></thead>
+            <tbody id="walletsBody"><tr><td colspan="3">Loading…</td></tr></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card">
+        <h3 style="margin-top:0;">Points Ledger (Credits vs. Deductions)</h3>
+        <div style="overflow-x:auto;">
+          <table>
+            <thead><tr><th>Date</th><th>Type</th><th>Points</th><th>Notes</th></tr></thead>
+            <tbody id="ledgerBody"><tr><td colspan="4">Loading…</td></tr></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card">
+        <h3 style="margin-top:0;">Recent Purchases</h3>
+        <div style="overflow-x:auto;">
+          <table>
+            <thead><tr><th>Date</th><th>Reference</th><th>Amount</th><th>Status</th></tr></thead>
+            <tbody id="purchasesBody"><tr><td colspan="4">Loading…</td></tr></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <p class="footer-note">Penafort Loyalty · Iba, Village Bus Stop LASU-Iba Road &amp; Festac Town, Lagos</p>
+  </main>
+
+  <script>
+    const SUPABASE_URL = window.PENAFORT_SUPABASE_URL || "https://baaafhyjoytgkxiapizb.supabase.co";
+    const SUPABASE_ANON_KEY = window.PENAFORT_SUPABASE_ANON_KEY || "";
+    const TOKEN_KEY = "penafort_portal_token";
+
+    const params = new URLSearchParams(location.search);
+    const pinToken = params.get("pin_token");
+    const pinMode = params.get("mode") || "reset";
+
+    const alertBox = document.getElementById("alertBox");
+    function showAlert(text, type = "ok") {
+      alertBox.textContent = text;
+      alertBox.className = `msg ${type}`;
+      alertBox.classList.remove("hidden");
+    }
+
+    async function callPinApi(payload, bearerToken) {
+      const headers = { "Content-Type": "application/json" };
+      if (SUPABASE_ANON_KEY) headers.apikey = SUPABASE_ANON_KEY;
+      if (bearerToken) headers.Authorization = `Bearer ${bearerToken}`;
+      const res = await fetch(`${SUPABASE_URL}/functions/v1/manage-customer-pin`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json().catch(() => ({}));
+      return { ok: res.ok && !!data.ok, data };
+    }
+
+    if (pinToken) {
+      const card = document.getElementById("tokenPinCard");
+      card.classList.remove("hidden");
+      document.getElementById("tokenPinTitle").textContent =
+        pinMode === "setup" ? "Set Up Your 6-Digit PIN" : "Reset Your 6-Digit PIN";
+
+      document.getElementById("tokenPinForm").addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const newPin = document.getElementById("tokenNewPin").value.trim();
+        const confirmPin = document.getElementById("tokenConfirmPin").value.trim();
+        const { ok, data } = await callPinApi({
+          action: "consume_token",
+          token: pinToken,
+          new_pin: newPin,
+          confirm_pin: confirmPin,
+        });
+        if (!ok) return showAlert(data.error || "Unable to update PIN.", "err");
+        showAlert(data.message || "PIN updated. You can now sign in.", "ok");
+        card.classList.add("hidden");
+        history.replaceState({}, "", location.pathname);
+      });
+    }
+
+    document.getElementById("pinLoginForm").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const identifier = document.getElementById("authIdentifier").value.trim();
+      const pin = document.getElementById("authPin").value.trim();
+      const { ok, data } = await callPinApi({ action: "login_pin", identifier, pin });
+      if (!ok || !data.portal_token) return showAlert(data.error || "Sign-in failed.", "err");
+      sessionStorage.setItem(TOKEN_KEY, data.portal_token);
+      await loadDashboard(data.portal_token);
+    });
+
+    document.getElementById("signOutBtn").addEventListener("click", () => {
+      sessionStorage.removeItem(TOKEN_KEY);
+      location.reload();
+    });
+
+    async function loadDashboard(portalToken) {
+      const { ok, data } = await callPinApi({ action: "portal_snapshot" }, portalToken);
+      if (!ok || !data.snapshot) {
+        sessionStorage.removeItem(TOKEN_KEY);
+        return showAlert(data.error || "Session expired. Sign in again.", "err");
+      }
+
+      const snap = data.snapshot;
+      const cust = snap.customer || {};
+      document.getElementById("authCard").classList.add("hidden");
+      document.getElementById("sessionActions").classList.remove("hidden");
+      document.getElementById("dashboard").classList.remove("hidden");
+
+      document.getElementById("pointsBalance").textContent = Number(cust.points_balance ?? 0).toLocaleString();
+      document.getElementById("memberNumber").textContent = cust.customer_number || "—";
+
+      const rows = [
+        ["Name", cust.full_name || "—"],
+        ["Email", cust.email || "—"],
+        ["Phone", cust.phone || "—"],
+        ["Status", cust.status || "active"],
+      ];
+      document.getElementById("profileRows").innerHTML = rows
+        .map(([k, v]) => `<div class="meta-row"><span>${k}</span><strong>${v}</strong></div>`)
+        .join("");
+
+      const wallets = snap.wallets || [];
+      document.getElementById("walletsBody").innerHTML = wallets.length
+        ? wallets.map((w) => `<tr><td>${w.branch_id}</td><td>${w.points_balance ?? 0}</td><td>${(w.updated_at || "").slice(0, 10)}</td></tr>`).join("")
+        : `<tr><td colspan="3">No branch wallets yet.</td></tr>`;
+
+      const ledger = snap.ledger || [];
+      document.getElementById("ledgerBody").innerHTML = ledger.length
+        ? ledger.map((r) => {
+            const pts = Number(r.points ?? r.delta ?? 0);
+            const isCredit = pts >= 0;
+            return `<tr><td>${(r.created_at || "").slice(0, 10)}</td><td><span class="pill ${isCredit ? "credit" : "debit"}">${isCredit ? "Credit" : "Deduction"}</span></td><td>${isCredit ? "+" : ""}${pts}</td><td>${r.notes || r.reason || ""}</td></tr>`;
+          }).join("")
+        : `<tr><td colspan="4">No ledger entries yet.</td></tr>`;
+
+      const purchases = snap.purchases || [];
+      document.getElementById("purchasesBody").innerHTML = purchases.length
+        ? purchases.map((p) => `<tr><td>${(p.created_at || "").slice(0, 10)}</td><td style="font-family:monospace;">${p.reference || String(p.id || "").slice(0, 8)}</td><td>₦${Number(p.amount ?? p.total_amount ?? 0).toLocaleString()}</td><td>${p.status || "completed"}</td></tr>`).join("")
+        : `<tr><td colspan="4">No purchases recorded yet.</td></tr>`;
+
+      document.getElementById("changePinForm").onsubmit = async (e) => {
+        e.preventDefault();
+        const current_pin = document.getElementById("currentPin").value.trim();
+        const new_pin = document.getElementById("newPin").value.trim();
+        const confirm_pin = document.getElementById("confirmPin").value.trim();
+        const res = await callPinApi({ action: "change_pin", current_pin, new_pin, confirm_pin }, portalToken);
+        if (!res.ok) return showAlert(res.data.error || "PIN change failed.", "err");
+        e.target.reset();
+        showAlert(res.data.message || "PIN updated.", "ok");
+      };
+
+      document.getElementById("requestResetBtn").onclick = async () => {
+        const res = await callPinApi({ action: "issue_customer_reset" }, portalToken);
+        if (!res.ok) return showAlert(res.data.error || "Could not send reset link.", "err");
+        showAlert(res.data.message || "Reset link sent.", "ok");
+      };
+    }
+
+    const existingToken = sessionStorage.getItem(TOKEN_KEY);
+    if (existingToken) loadDashboard(existingToken);
+  </script>
+</body>
+</html>

@@ -719,6 +719,55 @@
 
 const EDGE_FUNCTIONS_BASE = "https://baaafhyjoytgkxiapizb.supabase.co/functions/v1";
 
+async function triggerInitialPinSetup(customer) {
+  const customerId = customer && (customer.id || customer.customer_id);
+  if (!customer || !customer.email || !customerId) return;
+  try {
+    const { data: sessionData } = await supabase.auth.getSession();
+    const accessToken = sessionData && sessionData.session && sessionData.session.access_token;
+    if (!accessToken) return;
+    const res = await fetch(`${EDGE_FUNCTIONS_BASE}/manage-customer-pin`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${accessToken}`,
+      },
+      body: JSON.stringify({
+        action: "issue_initial_setup",
+        customer_id: customerId,
+        reason: "initial_registration",
+      }),
+    });
+    if (!res.ok) {
+      const body = await res.text().catch(() => "");
+      console.warn("Initial PIN setup email rejected:", res.status, body);
+    }
+  } catch (err) {
+    console.warn("Initial PIN setup failed (non-blocking):", err);
+  }
+}
+
+async function resetCustomerPin(customerId, reason = "Staff-assisted reset") {
+  const { data: sessionData } = await supabase.auth.getSession();
+  const accessToken = sessionData && sessionData.session && sessionData.session.access_token;
+  if (!accessToken) throw new Error("Missing active staff session.");
+  const res = await fetch(`${EDGE_FUNCTIONS_BASE}/manage-customer-pin`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${accessToken}`,
+    },
+    body: JSON.stringify({
+      action: "issue_staff_reset",
+      customer_id: customerId,
+      reason,
+    }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || !data.ok) throw new Error(data.error || "Could not send PIN reset link.");
+  return data;
+}
+
 async function triggerWelcomeEmail(customer) {
   const customerId = customer && (customer.id || customer.customer_id);
   if (!customer || !customer.email || !customerId) {
@@ -847,6 +896,10 @@ async function requestCustomerEmailChangeFlow(customer, newEmail, reason = "") {
           full_name: row.full_name || form.full_name.trim(),
           home_branch_name: branchLabel(row.home_branch_id || form.home_branch_id),
         });
+        void triggerInitialPinSetup({
+          ...row,
+          email: row.email || form.email.trim(),
+        });
       }
       setMsg({ type: 'ok', text: 'Registered ' + (row ? row.customer_number : '') + ' — ' + form.full_name });
       setForm({ full_name: '', phone: '', email: '', address: '', date_of_birth: '', home_branch_id: '' });
@@ -923,8 +976,19 @@ async function requestCustomerEmailChangeFlow(customer, newEmail, reason = "") {
           <div>
             <h3 className="card-title">${selected.full_name} <span className="mono muted">· ${selected.customer_number}</span></h3>
             <p className="card-sub">${selected.phone} · ${selected.email} · Home branch: ${branchLabel(selected.home_branch_id)} · Status: ${selected.status}</p>
-            <div className="mt-8">
+            <div className="mt-8" style=${{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
               <button type="button" className="btn btn-sm" onClick=${() => setEmailChange((s) => ({ ...s, open: !s.open, newEmail: '', reason: '' }))}>${emailChange.open ? 'Cancel email change' : 'Request Email Change'}</button>
+              <button type="button" className="btn btn-sm btn-ghost" onClick=${async () => {
+                const reason = window.prompt('Reason for PIN reset (optional):', 'Staff-assisted reset');
+                if (reason === null) return;
+                setMsg(null);
+                try {
+                  await resetCustomerPin(selected.customer_id, reason.trim() || 'Staff-assisted reset');
+                  setMsg({ type: 'ok', text: 'PIN reset link queued for ' + (selected.email || selected.customer_number) + '.' });
+                } catch (err) {
+                  setMsg({ type: 'err', text: err.message || 'PIN reset failed.' });
+                }
+              }}>Reset Customer PIN</button>
             </div>
             ${emailChange.open && html`
               <form className="card mt-12" onSubmit=${async (e) => {
