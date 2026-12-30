@@ -267,14 +267,56 @@
           <div className="stat-foot">Gross recorded purchases</div>
         </div>
         <div className="stat">
-          <div className="stat-top"><span className="stat-label">Rewards issued</span><span className="stat-icon"><${Icon} name="gift" size=${16} /></span></div>
+          <div className="stat-top"><span className="stat-label">Purchase rewards issued</span><span className="stat-icon"><${Icon} name="gift" size=${16} /></span></div>
           <div className="stat-value">${busy ? '—' : html`<${Money} value=${metrics.rewards_issued || 0} />`}</div>
           <div className="stat-foot">Ledger purchase credits</div>
         </div>
         <div className="stat">
-          <div className="stat-top"><span className="stat-label">Rewards redeemed</span><span className="stat-icon"><${Icon} name="rotate" size=${16} /></span></div>
+          <div className="stat-top"><span className="stat-label">Purchase rewards redeemed</span><span className="stat-icon"><${Icon} name="rotate" size=${16} /></span></div>
           <div className="stat-value">${busy ? '—' : html`<${Money} value=${metrics.rewards_redeemed || 0} />`}</div>
           <div className="stat-foot">Ledger redemption debits</div>
+        </div>
+      </div>
+
+      <div className="card card-pad mt-16">
+        <div className="card-title-row">
+          <div>
+            <h3 className="card-title">Ledger breakdown</h3>
+            <p className="card-sub">Credits and debits from reward ledger transactions that sum to net wallet balance.</p>
+          </div>
+          <div className="mono small">Net: ${busy ? '—' : html`<${Money} value=${metrics.ledger_net || 0} signed=${true} />`}</div>
+        </div>
+        <div className="grid grid-3">
+          <div className="stat">
+            <div className="stat-top"><span className="stat-label">Purchase credits</span></div>
+            <div className="stat-value">${busy ? '—' : html`<${Money} value=${Number(metrics.rewards_issued || 0)} signed=${true} />`}</div>
+            <div className="stat-foot">Earned from recorded purchases</div>
+          </div>
+          <div className="stat">
+            <div className="stat-top"><span className="stat-label">Manual adjustment credits</span></div>
+            <div className="stat-value">${busy ? '—' : html`<${Money} value=${Number(metrics.manual_adjustment_credits || 0)} signed=${true} />`}</div>
+            <div className="stat-foot">Positive manual corrections</div>
+          </div>
+          <div className="stat">
+            <div className="stat-top"><span className="stat-label">Purchase redemptions</span></div>
+            <div className="stat-value">${busy ? '—' : html`<${Money} value=${-Math.abs(Number(metrics.rewards_redeemed || 0))} signed=${true} />`}</div>
+            <div className="stat-foot">Redeemed at checkout</div>
+          </div>
+          <div className="stat">
+            <div className="stat-top"><span className="stat-label">Refunds</span></div>
+            <div className="stat-value">${busy ? '—' : html`<${Money} value=${Number(metrics.purchase_refunds || 0)} signed=${true} />`}</div>
+            <div className="stat-foot">Clawed back from refunds</div>
+          </div>
+          <div className="stat">
+            <div className="stat-top"><span className="stat-label">Manual adjustment debits</span></div>
+            <div className="stat-value">${busy ? '—' : html`<${Money} value=${Number(metrics.manual_adjustment_debits || 0)} signed=${true} />`}</div>
+            <div className="stat-foot">Negative manual corrections</div>
+          </div>
+          <div className="stat">
+            <div className="stat-top"><span className="stat-label">Reversals</span></div>
+            <div className="stat-value">${busy ? '—' : html`<${Money} value=${Number(metrics.reversals || 0)} signed=${true} />`}</div>
+            <div className="stat-foot">Compensating ledger reversals</div>
+          </div>
         </div>
       </div>
 
