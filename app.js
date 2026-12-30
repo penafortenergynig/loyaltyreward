@@ -94,7 +94,7 @@
     return html`<div className="auth-wrap">
       <section className="auth-art">
         <div className="auth-brand">
-          <div className="brand-mark">P</div>
+          <img className="penafort-logo-img" src="/assets/Penafort%20logo%20green%20(1).png" alt="Penafort Energy logo" />
           <div>
             <div style=${undefined} className="brand-name">Penafort Loyalty</div>
             <div className="brand-sub">Staff workspace</div>
@@ -137,7 +137,7 @@
     return html`<div className="blocked">
       <div className="blocked-card">
         <div className="row" style=${undefined}>
-          <div className="brand-mark">P</div>
+          <img className="penafort-logo-img" src="/assets/Penafort%20logo%20green%20(1).png" alt="Penafort Energy logo" />
           <div>
             <div className="brand-name" style=${undefined}>Penafort Loyalty</div>
             <div className="brand-sub">Staff workspace</div>
@@ -2066,7 +2066,7 @@ async function requestCustomerEmailChangeFlow(customer, newEmail, reason = "") {
       <aside className=${'sidebar' + (open ? ' open' : '')}>
         <div className="sidebar-inner">
           <div className="brand">
-            <div className="brand-mark">P</div>
+            <img className="penafort-logo-img" src="/assets/Penafort%20logo%20green%20(1).png" alt="Penafort Energy logo" />
             <div>
               <div className="brand-name">Penafort Loyalty</div>
               <div className="brand-sub">Staff workspace</div>
