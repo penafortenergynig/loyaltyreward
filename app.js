@@ -75,6 +75,7 @@
   function LoginPage({ onLogin }) {
     const [email, setEmail] = useState('');
     const [password, setPassword] = useState('');
+    const [showPassword, setShowPassword] = useState(false);
     const [err, setErr] = useState('');
     const [busy, setBusy] = useState(false);
 
@@ -104,10 +105,7 @@
           <h1 className="auth-headline">Rewards that <span>travel</span> with every customer.</h1>
           <p className="auth-sub">Track member profiles, branch balances, receipts, and redemptions for Penafort Energy.</p>
           <div className="auth-pills">
-            <span className="auth-pill">Branch wallets</span>
             
-            <span className="auth-pill">72h receipt window</span>
-            <span className="auth-pill">Activity logs</span>
           </div>
         </div>
         <div className="auth-foot">Penafort Energy · Staff Portal</div>
@@ -123,7 +121,11 @@
             </div>
             <div className="field">
               <label className="label">Password</label>
-              <input className="input" type="password" value=${password} onChange=${(e) => setPassword(e.target.value)} placeholder="Your password" required=${true} />
+              <div style=${{ display: "flex", gap: "8px", alignItems: "center" }}>
+                <input className="input" type=${showPassword ? "text" : "password"} value=${password} onChange=${(e) => setPassword(e.target.value)} placeholder="Your password" autoComplete="current-password" required=${true} />
+                <button className="btn" type="button" onClick=${() => setShowPassword((v) => !v)} aria-pressed=${showPassword} aria-label=${showPassword ? "Hide password" : "Show password"}>${showPassword ? "Hide" : "Show"}</button>
+              </div>
+              <p className="muted" style=${{ marginTop: "8px", fontSize: "0.85rem" }}>Forgot your password? Contact the systems administrator to reset your account.</p>
             </div>
             ${err && html`<div className="alert alert-err">${err}</div>`}
             <button className="btn btn-primary btn-block" type="submit" disabled=${busy}>${busy ? 'Signing in…' : 'Sign in'}</button>
