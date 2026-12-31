@@ -502,16 +502,32 @@
       if (role && role.branch_scope === 'branch_required' && !branchId) {
         return setMsg({ type: 'err', text: 'This role requires a branch.' });
       }
-      const { error } = await supabase.rpc('create_staff_profile', {
-        p_email: form.email.trim(),
-        p_employee_id: form.employee_id.trim(),
-        p_full_name: form.full_name.trim(),
-        p_phone: form.phone.trim(),
-        p_role_code: form.role_code,
-        p_branch_id: branchId,
-        p_reason: 'Staff profile created from Staff tab'
+      const { data: { session }, error: sessionErr } = await supabase.auth.getSession();
+      if (sessionErr || !session?.access_token) {
+        return setMsg({ type: 'err', text: 'Session expired. Please sign in again.' });
+      }
+      const res = await fetch(`${SUPABASE_URL}/functions/v1/admin-create-staff`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'apikey': SUPABASE_ANON_KEY,
+          'Authorization': `Bearer ${session.access_token}`
+        },
+        body: JSON.stringify({
+          email: form.email.trim(),
+          employee_id: form.employee_id.trim(),
+          full_name: form.full_name.trim(),
+          phone: form.phone.trim() || null,
+          role_code: form.role_code,
+          branch_id: branchId,
+          reason: 'Staff profile created from Staff tab',
+          provision_auth: true
+        })
       });
-      if (error) return setMsg({ type: 'err', text: error.message });
+      const payload = await res.json().catch(() => ({}));
+      if (!res.ok || payload?.ok === false) {
+        return setMsg({ type: 'err', text: payload?.error || `Staff provisioning failed (${res.status}).` });
+      }
       setMsg({ type: 'ok', text: 'Staff profile created and role assigned.' });
       setForm({ email: '', employee_id: '', full_name: '', phone: '', role_code: '', branch_id: '' });
       load();
