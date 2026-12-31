@@ -549,16 +549,16 @@
       <${Notice} msg=${msg} />
       <div className="card card-pad mb-12">
         <div className="side-note">
-          <b>Creating staff access requires two steps:</b> first add the person's email + password in Supabase → Authentication → Users (and confirm the email), then register their staff profile and role here. Staff set their own password via Supabase Auth; administrators never see it.
+          <b>Single-step staff onboarding:</b> entering a work email automatically provisions/invites the login and creates the staff profile and role. Staff set their own password via Supabase Auth; administrators never see it.
         </div>
       </div>
 
       <div className="grid grid-2">
         <div className="card card-pad">
-          <div className="card-title-row"><div><h3 className="card-title">Add staff profile</h3><p className="card-sub">Links an existing Supabase Auth user to a staff role.</p></div></div>
+          <div className="card-title-row"><div><h3 className="card-title">Add staff profile</h3><p className="card-sub">Provisions Auth access (if needed) and assigns a staff role.</p></div></div>
           <form onSubmit=${createStaff} className="stack">
             <div className="form-grid">
-              <div className="field"><label className="label">Work email (must exist in Auth)</label><input className="input" type="email" value=${form.email} onChange=${(e) => setForm({ ...form, email: e.target.value })} required=${true} /></div>
+              <div className="field"><label className="label">Work email</label><input className="input" type="email" value=${form.email} onChange=${(e) => setForm({ ...form, email: e.target.value })} required=${true} /></div>
               <div className="field"><label className="label">Employee ID</label><input className="input" value=${form.employee_id} onChange=${(e) => setForm({ ...form, employee_id: e.target.value })} required=${true} /></div>
             </div>
             <div className="form-grid">
